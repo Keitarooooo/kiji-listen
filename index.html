@@ -103,10 +103,23 @@ textarea::placeholder{color:#697981;opacity:1;font-size:14px}
 #paste:disabled{color:var(--muted)}
 #recent{margin-top:24px}
 #recent h2{font-size:16px;margin-bottom:8px}
-#recent button{display:flex;gap:12px;align-items:center;width:100%;border:0;border-top:1px solid #e2ebef;border-radius:0;text-align:left;padding:13px 0;min-height:60px}
-#recent button::before{content:"▶";flex:none;display:grid;place-items:center;background:var(--soft);color:var(--primary);width:34px;height:34px;border-radius:50%;font-size:12px}
-#recent span{flex:1;min-width:0;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.65;overflow-wrap:anywhere;font-size:14px}
-#recent small{flex:none;color:var(--action);font-weight:500;font-variant-numeric:tabular-nums}
+#recent table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+#recent th{background:#f1f8fb;color:var(--action);font-size:12px;font-weight:600;text-align:left;padding:7px 0}
+#recent th:first-child{width:64px;border-radius:8px 0 0 8px}
+#recent th:last-child{width:68px;border-radius:0 8px 8px 0}
+#recent td{padding:12px 0;vertical-align:middle;border-bottom:1px solid #e2ebef}
+#recent :is(th,td):not(:nth-child(2)){text-align:center}
+#recent tbody tr{cursor:pointer}
+#recent tbody tr:active{background:var(--soft)}
+#recent time,#recent small{display:block;font-size:12px;line-height:1.55}
+#recent time{font-weight:600}
+#recent small{color:var(--muted);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#recent td:nth-child(2){padding-inline:1px 5px}
+#recent strong,#recent .excerpt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.55}
+#recent .excerpt{font-size:12px;color:var(--muted);margin-top:2px}
+#recent td:nth-child(2) small{color:var(--primary);margin-top:3px}
+#recent button{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:0 2px;border:0;min-width:60px;color:var(--action);font-size:12px;white-space:nowrap}
+#recent button::before{content:"▶";font-size:10px;color:var(--primary)}
 #license{display:block;margin-top:22px;font-size:11px;color:var(--muted);text-align:center;text-decoration:none}
 </style><!-- Noto Sans JP UI subset (modified)
 Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'
@@ -225,7 +238,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <button class="primary" id="open" disabled>記事を開く　→</button>
 <section id="recent" aria-labelledby="recentTitle" hidden>
 <h2 id="recentTitle">再生履歴</h2>
-<div id="recentList"></div>
+<table aria-labelledby="recentTitle">
+<thead><tr><th scope="col">再生日時</th><th scope="col">記事・出典</th><th scope="col">再生</th></tr></thead>
+<tbody id="recentList"></tbody>
+</table>
 </section>
 <div id="setup" hidden>
 <textarea id="setupURL" rows="2" readonly aria-label="共有用URL"></textarea>
@@ -457,13 +473,13 @@ el("cancelTranslation").onclick=()=>translationJob?.abort();
 function receiveShare(text){
   if (state!=="ready" || !el("reader").hidden || input.value.trim()) {
     pending=text; el("pending").hidden=false;
-  } else openArticle(text);
+  } else openArticle(text,{origin:"共有テキスト"});
   return true;
 }
 el('pending').onclick=()=>{
   if(state!=="ready")return;
   const text=pending;pending="";el("pending").hidden=true;
-  openArticle(text);
+  openArticle(text,{origin:"共有テキスト"});
 };
 input.oninput=()=>{el("open").disabled=!input.value.trim()||state!=="ready"};
 el("open").onclick=()=>openArticle(input.value);
@@ -474,15 +490,17 @@ el("new").onclick=async()=>{
   el("reader").hidden=el("new").hidden=true;el("entry").hidden=false;
   showRecent();notice("");window.scrollTo(0,0);
 };
-async function openArticle(text,langHint=""){
+async function openArticle(text,{lang="",origin="直接入力",headline}={}){
   if(state!=="ready" || !text.trim()) return;
   el('entry').hidden=false;el('reader').hidden=el('new').hidden=true;
   input.value=text;input.blur();
   update("busy","");notice("本文を読み込み中…");
   try{
     doc=await post({action:"open",body:text});
-    doc.language=sourceLanguage(doc.body,langHint);
-    if(langHint)doc.title="Xの投稿";
+    doc.language=sourceLanguage(doc.body,lang);
+    doc.origin=origin;
+    doc.headline=headline;
+    if(lang)doc.title="Xの投稿";
     doc.needsTranslation=!!doc.language;
     original=false;
     notice("");render();
@@ -680,12 +698,41 @@ function showRecent(){
   list.replaceChildren();
   el("recent").hidden=!recent.length||!!input.value.trim();
   for(const item of recent){
+    const row=list.insertRow();
+    const when=row.insertCell(),article=row.insertCell(),action=row.insertCell();
+    const date=new Date(item.playedAt);
+    if(Number.isFinite(item.playedAt) && Number.isFinite(date.getTime())){
+      const stamp=document.createElement("time"),hour=document.createElement("small");
+      stamp.dateTime=date.toISOString();
+      stamp.title=date.toLocaleString("ja-JP");
+      const year=date.getFullYear()===new Date().getFullYear()?"":String(date.getFullYear()).slice(-2)+"/";
+      stamp.textContent=year+(date.getMonth()+1)+"/"+date.getDate();
+      hour.textContent=date.toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+      stamp.append(hour);
+      when.append(stamp);
+    }else when.textContent="—";
+
+    const title=typeof item.headline==="string"?item.headline:"";
+    const parts=item.body.slice(0,1000).replace(/https?:\/\/\S+/g,"").split(/\n+|(?<=[。！？!?])/u)
+      .map(line=>line.trim()).filter(Boolean);
+    const start=parts.findIndex(line=>line.length>=8 && line!==title);
+    const excerpt=(start<0?parts:parts.slice(start)).slice(0,2).join(" ").slice(0,90) || item.body.slice(0,60);
+    const label=document.createElement("strong"),source=document.createElement("small");
+    label.textContent=title||excerpt;
+    article.append(label);
+    if(title && excerpt!==title){
+      const detail=document.createElement("span");
+      detail.className="excerpt";
+      detail.textContent=excerpt;
+      article.append(detail);
+    }
+    source.textContent=typeof item.origin==="string"?item.origin:"—";
+    article.append(source);
     const button=document.createElement("button");
-    const label=document.createElement("span"),time=document.createElement("small");
-    label.textContent=item.body.slice(0,100).replace(/\s+/g," ");
-    time.textContent=item.saved>0?clock(item.saved)+" から":"最初から";
-    button.append(label,time);
-    button.onclick=()=>{
+    button.textContent=item.saved>=1?clock(item.saved):"最初から";
+    button.setAttribute("aria-label",label.textContent+"、"+(item.saved>=1?clock(item.saved)+"から再生":"最初から再生"));
+    action.append(button);
+    row.onclick=()=>{
       if(state!=="ready" || el("entry").hidden || el("recent").hidden)return;
       doc={...item,needsTranslation:false};
       original=false;
@@ -693,7 +740,6 @@ function showRecent(){
       render();
       send("play");
     };
-    list.append(button);
   }
 }
 loadRecent();
@@ -712,8 +758,15 @@ const browserAudio=(()=>{
    if(!url || !Number.isFinite(audio.duration))return;
    lastSave=Date.now();
    const saved=audio.ended?0:audio.currentTime;
-   const item={body:key,saved,original:doc.original};
-   recent=[item,...recent.filter(row=>row.body!==key)].slice(0,10);
+   if(state==="playing" || audio.ended){
+     const item={body:key,saved,original:doc.original,playedAt:lastSave,origin:doc.origin,headline:doc.headline};
+     recent=[item,...recent.filter(row=>row.body!==key)].slice(0,10);
+   }else{
+     // Seeking while paused only changes the resume position.
+     const prior=recent.find(row=>row.body===key);
+     if(!prior || prior.saved===saved)return;
+     prior.saved=saved;
+   }
    try {localStorage.setItem(recentKey,JSON.stringify(recent))} catch {}
  }
  window.addEventListener("pagehide",remember);
@@ -834,7 +887,10 @@ const browserAudio=(()=>{
    const article=Array.isArray(blocks)?blocks.map(b=>typeof b?.text==="string"?b.text:"").join("\n").trim():"";
    const text=article||(typeof tweet.text==="string"?tweet.text.trim():"");
    if(!text||linkOnly(text))throw Error();
-   return {text,lang:typeof tweet.lang==="string"?tweet.lang:"und"};
+   const handle=tweet.author?.screen_name;
+   const origin=typeof handle==="string" && /^[a-z0-9_]{1,15}$/i.test(handle)?"X · @"+handle:"X";
+   const headline=typeof tweet.article?.title==="string"?tweet.article.title.trim().slice(0,200):undefined;
+   return {text,lang:typeof tweet.lang==="string" && tweet.lang || "und",origin,headline};
  }
  fetchX.onclick=()=>getPost();
  async function getPost(){
@@ -847,27 +903,27 @@ const browserAudio=(()=>{
    info.textContent="本文を取得中…";
    const controller=new AbortController();
    const timer=setTimeout(()=>controller.abort(),12000);
-   let text="",lang="";
+   let article;
    try {
      const response=await fetch("https://api.fxtwitter.com/status/"+id,{
        method:"GET",credentials:"omit",referrerPolicy:"no-referrer",redirect:"error",
        cache:"no-store",signal:controller.signal
      });
      if(!response.ok)throw Error();
-     ({text,lang}=postText(await response.json(),id));
+     article=postText(await response.json(),id);
    } catch {} finally {
      clearTimeout(timer);
      busy=false;
      refresh();
    }
    if(start!==revision||input.value!==before||!available())return;
-   if(!text){info.textContent="投稿を取得できませんでした。"+fallback;return}
-   input.value=text;
+   if(!article){info.textContent="投稿を取得できませんでした。"+fallback;return}
+   input.value=article.text;
    received=input.value.trim();
    revision++;
    refresh();
    input.scrollTop=0;
-   await openArticle(text,lang);
+   await openArticle(article.text,article);
  };
  el("copySetup").onclick=async()=>{
    try {
@@ -893,7 +949,7 @@ const browserAudio=(()=>{
    input.oninput();
    const kind=classify(text);
    if(kind.id){void getPost();return}
-   if(!kind.unsupported)void openArticle(text);
+   if(!kind.unsupported)void openArticle(text,{origin:"共有テキスト"});
  }
  el("pending").onclick=()=>{
    if(state!=="ready" || busy)return;
