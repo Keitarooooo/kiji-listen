@@ -2,7 +2,7 @@
 <html lang="ja"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; connect-src 'self' https://api.fxtwitter.com/status/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; worker-src 'self'; object-src 'none'; img-src 'self' data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://www.gstatic.com/firebasejs/13.5.1/; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; connect-src 'self' https://api.fxtwitter.com/status/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; worker-src 'self' blob:; object-src 'none'; img-src 'self' data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://www.gstatic.com/firebasejs/13.5.1/; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>記事を聴く</title>
 <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -732,10 +732,10 @@ function update(next,message) {
   el("back").disabled=el("forward").disabled=el("progress").disabled=!active;
   el("status").textContent=message;
 }
-function progress(time,duration) {
+function progress(time,duration,estimated=false) {
   if(!duration)return;
   if (scrubbing) return;
-  el("position").textContent=clock(time)+" / "+clock(duration);
+  el("position").textContent=clock(time)+" / "+(estimated?"約":"")+clock(duration);
   el("progress").value=Math.min(1,time/duration);
 }
 field.oninput=event=>{
@@ -753,15 +753,9 @@ field.oninput=event=>{
   el("progress").value=0;
   update("ready",!field.value.trim()?"本文を入力してください":"");
 };
-let speaker;
-async function loadChibi() {
-  // Shared text can arrive before the embedded voice data at the end of this page.
-  if (document.readyState === "loading") {
-    el("status").textContent="音声データを読み込み中…";
-    await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, {once:true}));
-  }
+async function loadChibi(assets) {
   const bytes = key => {
-    const encoded = el("asset-"+key)?.textContent;
+    const encoded=assets[key];
     if (!encoded) throw Error("音声データが不足しています。ページを再読み込みして、もう一度記事を共有してください。");
     const binary = atob(encoded);
     const data = new Uint8Array(binary.length);
@@ -798,31 +792,70 @@ function passages(text) {
   return parts.filter(s=>/[\p{L}\p{N}]/u.test(s));
 }
 
-async function synthesizeJapanese(text,article) {
-  const port=browserAudio;
-  el("status").textContent="音声を準備中…";
-  if (!speaker) speaker=await loadChibi();
-  const parts=passages(text);
-  if (!parts.length) throw Error("読み上げる文字がありません。");
-  for (let i=0;i<parts.length;i++) {
-    // Let the back button interrupt long articles between speech batches.
-    await new Promise(resolve=>setTimeout(resolve,0));
-    if(doc!==article)return;
-    el("status").textContent="音声を作成中 "+(i+1)+" / "+parts.length;
-    const {audio,sampleRate}=speaker.speak(parts[i],{voice:"mio"});
-    if (sampleRate!==24000 || !audio.length) throw Error("音声形式を確認できません。");
-    // Wait for each disk write. No accumulated audio or data URL for a long article.
-    for (let pos=0;pos<audio.length;pos+=65536) {
-      const count=Math.min(65536,audio.length-pos);
-      const pcm=new Uint8Array(count*2);
-      const view=new DataView(pcm.buffer);
-      for (let j=0;j<count;j++) view.setInt16(2*j,Math.round(audio[pos+j]*32767),true);
-      let encoded="";
-      for (let j=0;j<pcm.length;j+=8192) encoded+=String.fromCharCode(...pcm.subarray(j,j+8192));
-      if (!await port.postMessage({action:"pcm",body:btoa(encoded)})) throw Error("一時ファイルに書き込めません。");
+function speechPCM(voice,text){
+  const {audio,sampleRate}=voice.speak(text,{voice:"mio"});
+  if(sampleRate!==24000||!audio.length)throw Error("音声形式を確認できません。");
+  const pcm=new Int16Array(audio.length);
+  for(let i=0;i<audio.length;i++)pcm[i]=Math.round(audio[i]*32767);
+  return pcm;
+}
+
+// The worker gets the embedded assets once. Transfer raw PCM instead of copying base64.
+async function voiceWorker({data}){
+  try{
+    if(data.assets){
+      self.voice=await loadChibi(data.assets);
+      self.postMessage({ready:true});
+    }else{
+      const pcm=speechPCM(self.voice,data.text);
+      self.postMessage({index:data.index,pcm},[pcm.buffer]);
     }
+  }catch(error){self.postMessage({error:String(error.message||error)})}
+}
+let localVoice;
+async function prepareVoice(job){
+  if(document.readyState==="loading"){
+    el("status").textContent="音声データを読み込み中…";
+    await new Promise(resolve=>document.addEventListener("DOMContentLoaded",resolve,{once:true}));
   }
-  await port.postMessage({action:"complete"});
+  if(job.cancelled)return;
+  const assets={};
+  for(const tag of document.querySelectorAll('script[id^="asset-"]'))assets[tag.id.slice(6)]=tag.textContent;
+  async function local(){
+    try{
+      if(!localVoice)localVoice=await loadChibi(assets);
+      if(job.cancelled)return;
+      job.render=index=>setTimeout(()=>{
+        if(job.cancelled)return;
+        try{job.accept(index,speechPCM(localVoice,job.parts[index]))}
+        catch(error){job.fail(error)}
+      },0);
+      job.pump();
+    }catch(error){job.fail(error)}
+  }
+  if(!window.Worker||localVoice)return local();
+  const code=[loadChibi.toString(),speechPCM.toString(),voiceWorker.toString(),"self.onmessage=voiceWorker;"].join("\n");
+  const url=URL.createObjectURL(new Blob([code],{type:"text/javascript"}));
+  try{
+    const worker=job.worker=new Worker(url,{type:"module"});
+    function failed(error){
+      if(job.cancelled||job.worker!==worker)return;
+      worker.terminate();job.worker=null;
+      if(!job.render)local();
+      else job.fail(error);
+    }
+    worker.onerror=event=>{event.preventDefault();failed(Error("音声の作成が中断されました。"))};
+    worker.onmessage=({data})=>{
+      if(job.cancelled||job.worker!==worker)return;
+      if(data.error)failed(Error(data.error));
+      else if(data.ready){
+        job.render=index=>worker.postMessage({index,text:job.parts[index]});
+        job.pump();
+      }else job.accept(data.index,data.pcm);
+    };
+    worker.postMessage({assets});
+  }catch{job.worker?.terminate();job.worker=null;return local()}
+  finally{URL.revokeObjectURL(url)}
 }
 async function send(action,fraction=null) {
   const article=doc;
@@ -832,19 +865,9 @@ async function send(action,fraction=null) {
     update("busy","音声を準備中…");
   }
   try {
-    const result = await browserAudio.postMessage({
+    await browserAudio.postMessage({
       action,fraction,rate:Number(rate.value),body:action==="play"?field.value:""
     });
-    if(action==="play" && result===false){update("ready","音声を作れませんでした。本文と空き容量をご確認ください。");return;}
-    if (action==="play" && result==="chibi") {
-      try {
-        await synthesizeJapanese(field.value,article);
-      } catch (error) {
-        if(doc!==article)return;
-        await browserAudio.postMessage({action:"abort"});
-        update("ready","日本語の音声を作れませんでした。"+error.message);
-      }
-    }
   } catch (_) {if(doc===article)update("ready","操作できませんでした。もう一度お試しください。")}
 }
 let scrubbing=false;
@@ -858,7 +881,7 @@ setInterval(async()=>{
   if (state!=="playing" || document.hidden) return;
   try {
     const pair=await browserAudio.postMessage({action:"time"});
-    if(state==="playing" && pair) progress(pair[0],pair[1]);
+    if(state==="playing" && pair) progress(...pair);
   } catch (_) {}
 },1000);
 el("selectAll").onclick=()=>{
@@ -1439,21 +1462,35 @@ if(location.hash==="#sync")settings(true);
 
 const browserAudio=(()=>{
  const audio=new Audio();
- const savedFor=body=>recent.find(item=>item.body===body.trim())?.saved||0;
- let chunks=[],key="",url="";
+ const priorFor=body=>recent.find(item=>item.body===body.trim());
+ const savedFor=body=>priorFor(body)?.saved||0;
+ let current=null,key="",url="";
  function clear(){
+   if(current){
+     current.cancelled=true;
+     current.worker?.terminate();
+     current=null;
+   }
+   audio.onloadedmetadata=audio.onerror=audio.onended=null;
    audio.pause();audio.removeAttribute("src");audio.load();
-   URL.revokeObjectURL(url);chunks=[];url="";
+   URL.revokeObjectURL(url);url="";
+ }
+ function timeline(job){
+   const elapsed=job.target??(job.offset+audio.currentTime);
+   const estimate=job.known<job.parts.length;
+   const total=estimate?Math.max(job.seconds,elapsed,job.previousDuration||job.seconds*job.chars/Math.max(job.knownChars,1)):job.seconds;
+   return [elapsed,total,estimate];
  }
  let lastSave=0,lastUpload=0;
- function remember(force=true){
-   if(!url || !Number.isFinite(audio.duration) || doc?.discarded)return;
+ function remember(force=true,finished=false){
+   if(!current?.started || current.target!==null || doc?.discarded)return;
    lastSave=Date.now();
-   const saved=audio.ended?0:audio.currentTime;
-   if(state==="playing" || audio.ended){
+   const [elapsed,duration]=timeline(current);
+   const saved=finished?0:elapsed;
+   if(state==="playing" || finished){
      const previous=recent.find(r=>r.body===key);
      const item={body:key,saved,original:doc.original,changedAt:lastSave,playedAt:lastSave,origin:doc.origin,headline:doc.headline,
-       postId:doc.postId,savedAt:doc.savedAt,starred:force&&lastUpload===0?doc.starred:previous?.starred??doc.starred,duration:audio.duration,finished:audio.ended};
+       postId:doc.postId,savedAt:doc.savedAt,starred:force&&lastUpload===0?doc.starred:previous?.starred??doc.starred,duration,finished,partSamples:current.samples.slice(0,current.known)};
      recent=[item,...recent.filter(row=>!same(row,item))];
    }else{
      // Seeking while paused only changes the resume position.
@@ -1474,17 +1511,137 @@ const browserAudio=(()=>{
  window.addEventListener("pagehide",remember);
  document.addEventListener("visibilitychange",()=>{if(document.hidden&&state==="playing")remember()});
  audio.ontimeupdate=()=>{
-   if(!url)return;
-   progress(audio.currentTime,audio.duration);
+   if(!current||current.target!==null)return;
+   progress(...timeline(current));
    if(state==="playing" && Date.now()-lastSave>=3000)remember(false);
  };
- audio.onended=()=>{remember();clear();update("ready","最後まで読み上げました")};
- async function start(){
+ // A single audio element plays successive WAVs. Join all available passages at
+ // each boundary so the rest can play as one track once synthesis catches up.
+ function wave(blobs){
+   const size=blobs.reduce((sum,b)=>sum+b.size,0);
+   const header=new DataView(new ArrayBuffer(44));
+   for(const [offset,word] of [[0,"RIFF"],[8,"WAVEfmt "],[36,"data"]])
+     [...word].forEach((c,i)=>header.setUint8(offset+i,c.charCodeAt(0)));
+   for(const [i,n] of [[4,size+36],[16,16],[20,65537],[24,24000],[28,48000],[32,16*65536+2],[40,size]])header.setUint32(i,n,true);
+   return new Blob([header,...blobs],{type:"audio/wav"});
+ }
+ function status(job){
+   if(job.target!==null){
+     el("status").textContent=job.started?"続きを準備中…":"音声を準備中…";
+   }else if(state==="playing"){
+     el("status").textContent=job.making?"再生中 · 先読み中":"再生中";
+   }
+ }
+ async function start(job){
    const source=url;
    audio.playbackRate=Number(rate.value);
-   await audio.play();
-   if(url!==source)return;
-   update("playing","再生中");remember();
+   try{
+     await audio.play();
+     if(job!==current||url!==source||!job.wantsPlay)return;
+     job.started=true;
+     update("playing","再生中");status(job);remember();
+   }catch{
+     if(job!==current||url!==source||!job.wantsPlay)return;
+     job.wantsPlay=false;
+     update("paused","再生ボタンを押してください");play.textContent="▶ 再生";
+   }
+ }
+ function finish(job){
+   if(job!==current)return;
+   remember(true,true);clear();update("ready","最後まで読み上げました");
+ }
+ function queueAt(job,seconds){
+   job.target=Math.max(0,seconds);
+   job.loading=false;
+   audio.onloadedmetadata=audio.onerror=audio.onended=null;
+   audio.pause();
+   URL.revokeObjectURL(url);url="";
+   job.pump();
+ }
+ function loadBlock(job,index,offset){
+   let end=index+1;
+   while(job.blobs[end])end++;
+   job.loading=true;
+   job.offset=offset;
+   job.end=end;
+   const source=url=URL.createObjectURL(wave(job.blobs.slice(index,end)));
+   audio.onloadedmetadata=()=>{
+     if(job!==current||url!==source)return;
+     job.loading=false;
+     audio.currentTime=Math.max(0,job.target-offset);
+     job.target=null;
+     progress(...timeline(job));
+     if(job.wantsPlay)start(job);
+     else update("paused","一時停止中");
+   };
+   audio.onerror=()=>{if(url===source)job.fail(Error("音声を開けませんでした。"))};
+   audio.onended=()=>{
+     if(job!==current||url!==source||job.target!==null||!audio.ended)return;
+     if(end===job.parts.length){finish(job);return}
+     const next=offset+job.samples.slice(index,end).reduce((a,b)=>a+b,0)/24000;
+     queueAt(job,next);
+   };
+   audio.src=source;
+ }
+ function playArticle(body){
+   clear();lastUpload=0;key=body.trim();
+   const parts=passages(body);
+   if(!parts.length){update("ready","読み上げる文字がありません。");return}
+   const prior=priorFor(body);
+   // Remember exact passage lengths, not the audio, to start at the saved sentence group.
+   const samples=[];
+   if(Array.isArray(prior?.partSamples)){
+     for(const n of prior.partSamples){
+       if(!Number.isSafeInteger(n)||n<=0||samples.length>=parts.length)break;
+       samples.push(n);
+     }
+   }
+   const job=current={
+     parts,samples,blobs:[],offset:0,target:prior?.saved||0,wantsPlay:true,
+     chars:parts.reduce((n,t)=>n+t.length,0),previousDuration:prior?.duration,
+     known:samples.length,knownChars:parts.slice(0,samples.length).join("").length,
+     seconds:samples.reduce((a,b)=>a+b,0)/24000, cursor:0
+   };
+   job.fail=error=>{
+     if(job!==current)return;
+     if(job.started)remember();
+     clear();update("ready","音声を作れませんでした。"+error.message);
+   };
+   job.accept=(index,pcm)=>{
+     if(job!==current)return;
+     job.making=false;
+     job.blobs[index]=new Blob([pcm]);
+     if(!samples[index]){
+       job.known++;job.knownChars+=parts[index].length;
+     }
+     job.seconds+=(pcm.length-(samples[index]||0))/24000;
+     samples[index]=pcm.length;
+     job.pump();
+   };
+   job.pump=()=>{
+     if(job!==current)return;
+     if(job.target!==null&&!job.loading){
+       if(job.known===parts.length&&job.target>=job.seconds){
+         if(job.started){job.target=null;finish(job);return}
+         job.target=0;
+       }
+       let index=0,offset=0;
+       while(samples[index] && offset+samples[index]/24000<=job.target+0.000001){
+         offset+=samples[index++]/24000;
+       }
+       job.cursor=Math.min(index,parts.length-1);
+       if(job.blobs[job.cursor])loadBlock(job,job.cursor,offset);
+     }
+     if(!job.making&&job.render){
+       while(job.blobs[job.cursor])job.cursor++;
+       if(job.cursor<parts.length){
+         job.making=true;
+         job.render(job.cursor);
+       }
+     }
+     status(job);
+   };
+   prepareVoice(job).catch(job.fail);
  }
  return {async postMessage({action,body,title,fraction}){
    switch(action){
@@ -1492,30 +1649,26 @@ const browserAudio=(()=>{
      case "open":
        if(/^https?:\/\/\S+$/i.test(body.trim()))throw Error();
        return {...prepare({body:body.trim(),title:title||"記事の本文"}),saved:savedFor(body)};
-     case "play": clear();lastUpload=0;key=body.trim();return "chibi";
-     case "pcm": chunks.push(Uint8Array.from(atob(body),c=>c.charCodeAt(0)));return true;
-     case "complete":{
-       const size=chunks.reduce((n,b)=>n+b.length,0);
-       const header=new DataView(new ArrayBuffer(44));
-       for(const [offset,word] of [[0,"RIFF"],[8,"WAVEfmt "],[36,"data"]])
-         [...word].forEach((c,i)=>header.setUint8(offset+i,c.charCodeAt(0)));
-       for(const [i,n] of [[4,size+36],[16,16],[20,65537],[24,24000],[28,48000],[32,16*65536+2],[40,size]])header.setUint32(i,n,true);
-       url=URL.createObjectURL(new Blob([header,...chunks],{type:"audio/wav"})); chunks=[];
-       const source=url;
-       await new Promise((ok,fail)=>{audio.onloadedmetadata=ok;audio.onerror=fail;audio.src=source});
-       if(url!==source)return;
-       const t=savedFor(key);
-       if(t<audio.duration)audio.currentTime=t;
-       try{await start()}catch{if(url!==source)return;update("paused","再生ボタンを押してください");play.textContent="▶ 再生"}
+     case "play":playArticle(body);break;
+     case "time":return current?timeline(current):null;
+     case "pause":
+       current.wantsPlay=false;audio.pause();remember();update("paused","一時停止中");break;
+     case "resume":
+       current.wantsPlay=true;
+       if(current.target===null)await start(current);
+       else update("playing","続きを準備中…");
+       break;
+     case "speed":audio.playbackRate=Number(rate.value);break;
+     case "back":case "forward":case "seek":{
+       const job=current;
+       const [elapsed,total]=timeline(job);
+       const next=action==="seek"?fraction*total:Math.max(0,elapsed+(action==="back"?-5:5));
+       if(job.target===null&&next>=job.offset&&next<job.offset+audio.duration){
+         audio.currentTime=next-job.offset;
+         remember();progress(...timeline(job));
+       }else queueAt(job,next);
        break;
      }
-     case "time":return [audio.currentTime,audio.duration];
-     case "pause":audio.pause();remember();update("paused","一時停止中");break;
-     case "resume":await start();break;
-     case "speed":audio.playbackRate=Number(rate.value);break;
-     case "back":case "forward":case "seek":
-       audio.currentTime=action==="seek"?fraction*audio.duration:Math.max(0,audio.currentTime+(action==="back"?-5:5));
-       remember();progress(audio.currentTime,audio.duration);break;
      case "stop":remember();clear();update("ready","停止しました");break;
      case "abort":clear();break;
    }
