@@ -2,7 +2,7 @@
 <html lang="ja"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; connect-src 'self' https://api.fxtwitter.com/status/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; worker-src 'self' blob:; object-src 'none'; img-src 'self' data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://www.gstatic.com/firebasejs/13.5.1/; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; connect-src 'self' https://kiji-listen-jev.ktarooo11738.workers.dev/rank https://api.fxtwitter.com/status/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; worker-src 'self' blob:; object-src 'none'; img-src 'self' data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://www.gstatic.com/firebasejs/13.5.1/; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>記事を聴く</title>
 <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -128,6 +128,13 @@ header:has(#new:not([hidden])){position:sticky;top:0;z-index:2;background:white}
 header:has(#new:not([hidden])) #homeActions{display:none}
 #notice:not([hidden]),#pending:not([hidden]){margin-top:12px}
 .paper{background:white;border:1px solid #354652;border-radius:17px;margin-top:14px;padding:15px}
+#jevControl{margin:6px 0 10px}
+#jevControl label{display:flex;gap:8px;align-items:center;min-height:44px;color:var(--action);font-size:13px;font-weight:600}
+#jevAuto{margin:0;width:19px;height:19px;accent-color:var(--primary)}
+#jevState{display:block;color:var(--muted);line-height:1.5}
+.pick .jevBadge{font-size:11px;border-radius:6px;padding:2px 6px;background:white;color:var(--action);margin-right:6px}
+.pick .reason{margin-top:5px}
+.pick:has(.jevBadge) button.short:not(:disabled),#choice .pick:has(.jevBadge) button.short{background:var(--primary);color:white;border-color:var(--primary)}
 #choice h1{margin:19px 2px 6px;font-size:18px}
 #choice .paper{margin-top:10px}
 #choice button:not(.star),#saveInput,#more{width:100%;margin-top:12px}
@@ -426,6 +433,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 </section>
 <section id="choice" hidden>
 <h1>Xから共有された記事</h1>
+<div id="jevControl">
+<label><input id="jevAuto" type="checkbox">公開X記事をJEVで自動判定</label>
+<small id="jevState" role="status"></small>
+</div>
 <div id="preview"></div>
 <button class="primary" id="saveLater">「あとで聴く」に保存</button>
 <button id="listenNow" class="link">今すぐ聴く</button>
@@ -636,7 +647,7 @@ async function translateArticle(){
       signal.throwIfAborted();
     }
     if(result===raw || !/[ぁ-んァ-ヶ一-龠]/.test(result))throw Error("日本語訳を確認できません");
-    doc={...doc,language:lang,original:raw,originalTitle:doc.title,needsTranslation:false,body:result,
+    doc={...doc,jev:undefined,language:lang,original:raw,originalTitle:doc.title,needsTranslation:false,body:result,
       saved:doc.clip?0:await post({action:"saved",body:result}),hint:""};
     ok=true;
   }catch(_){
@@ -686,7 +697,7 @@ el("new").onclick=async()=>{
   if((toHistory||toLater) && !el("library").hidden)el("library").scrollIntoView({block:"start"});
   else window.scrollTo(0,0);
 };
-async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay,clip}={}){
+async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay,clip,jev}={}){
   if(state!=="ready" || !text.trim()) return;
   settings(false);
   el('entry').hidden=false;el('reader').hidden=el('new').hidden=true;
@@ -698,6 +709,7 @@ async function openArticle(text,{lang="",origin="直接入力",headline,starred,
     doc.origin=origin;
     doc.headline=headline;
     doc.postId=postId;
+    if(jev&&postId&&!clip)doc.jev=jev;
     doc.fromLater=fromLater;
     if(clip){doc.clip=clip;doc.saved=0}
     if(!fromLater)doc.openedAt=Date.now();
@@ -763,6 +775,7 @@ function progress(time,duration,estimated=false) {
 }
 field.oninput=event=>{
   if(event && !original){
+    delete doc.jev;
     doc.language=sourceLanguage(field.value);
     doc.needsTranslation=!!doc.language;
     el("hint").textContent="";
@@ -1035,6 +1048,9 @@ function inspectArticle(item){
   const promo=rows.some(r=>r.promo||r.hype);
   const relevant=rows.some(r=>r.topicsHere.length);
   const result={body,top,promo,relevant,parts:selected.sort((a,b)=>a.start-b.start)};
+  if(item.postId)result.extra=rows.filter(r=>r.useful&&!r.hype)
+    .map(r=>({start:r.at,end:r.end,weight:r.proof+Number(!!r.topicsHere.length)}))
+    .sort((a,b)=>b.weight-a.weight).slice(0,14);
   insightCache.set(item,result);
   return result;
 }
@@ -1048,9 +1064,108 @@ function interestsFromStars(){
   }
   return counts;
 }
+// Only articles just retrieved from the public X endpoint can start a request.
+const jevSetting="kiji-jev-auto";
+const publicPreviews=new WeakSet(), judging=new WeakSet();
+const reasonText={
+  evidence:["効果を確かめる数字","提案の根拠にするなら、何と比べてどれだけ変わったかを確認。"],
+  limit:["適用できない条件","導入を判断する前に、対象外の条件や失敗したケースに注目。"],
+  question:["顧客への聞き方","次の商談で、相手の行動や課題を引き出す質問の参考に。"],
+  method:["現場で試せる手順","試作や業務改善に取り入れられる具体的な手順に注目。"],
+  decision:["判断の分かれ目","事業化や役割分担の判断に使える基準に注目。"],
+  none:["",""]
+};
+function jevRecommendation(a,related){
+  if(!Array.isArray(a.jev)||!a.jev.length||a.jev.length>5)return;
+  const parts=[];
+  let length=0;
+  for(const r of a.jev){
+    if(!r||!Object.hasOwn(reasonText,r.reason)||!Number.isFinite(r.score)||r.score<0||r.score>3||
+       !Number.isInteger(r.start)||!Number.isInteger(r.end)||r.start<0||r.end<=r.start||r.end>a.body.length||r.end-r.start>330)return;
+    if(r.reason==="none"||r.score<1.5||parts.length>=3)continue;
+    if(length+r.end-r.start>(/[ぁ-ん一-龥]/.test(a.body)?390:740))continue;
+    length+=r.end-r.start;
+    parts.push({...r,text:a.body.slice(r.start,r.end),percent:Math.floor(100*r.start/a.body.length),why:reasonText[r.reason][0]});
+  }
+  const best=parts[0];
+  const score=best?best.score*3.65+(related ? 0.5 : 0):0;
+  const label=score>=9?"まず聴く":score?"要点で十分":"見送り候補";
+  const why=best?reasonText[best.reason][1]+(related?" ★ "+related:""):"候補の中に、判断に直結する具体例は少なめです。";
+  return {score,label,why,jev:true,parts:parts.sort((a,b)=>a.start-b.start)};
+}
+function jevCandidates(a){
+  const local=inspectArticle(a),out=[];
+  let budget=Math.min(1100,Math.floor(a.body.length*.75));
+  for(const {start,end} of [...local.parts,...(local.extra||[])]){
+    if(end-start>budget||end-start>330||out.some(p=>p.start<end&&start<p.end))continue;
+    const text=a.body.slice(start,end).replace(/https?:\/\/\S+|www\.\S+|[\w.+-]*@[\w.-]+|\+?\d[\d ()-]{8,}\d/gi,"…").trim();
+    if(text.length<7||/AIza[\w-]{25}|Bearer\s|api[_ -]?key|パスワード|秘密鍵|sk-[\w-]{15}/i.test(text))continue;
+    out.push({start,end,text});budget-=end-start;
+    if(out.length===5)break;
+  }
+  return out;
+}
+try{el("jevAuto").checked=localStorage.getItem(jevSetting)==="1"}catch{}
+el("jevAuto").onchange=()=>{
+  try{localStorage.setItem(jevSetting,el("jevAuto").checked?"1":"0")}catch{}
+  if(choice)rankPublic(choice);
+};
+async function rankPublic(a){
+  if(!publicPreviews.has(a)||a!==choice)return;
+  const msg=el("jevState"),user=client?.auth.currentUser;
+  if(!el("jevAuto").checked){msg.textContent="オンにすると、記事の抜粋を最大5か所までCloudflare経由でTypeSafeに送ります。";return}
+  if(a.jev){msg.textContent="JEV判定済み";return}
+  if(!user){msg.textContent="端末内で判定しました。JEVにはホームの雲マークからログインしてください。";return}
+  if(judging.has(a))return;
+  const candidates=jevCandidates(a);
+  if(!candidates.length){msg.textContent="送信できる抜粋がないため端末内で判定しました。";return}
+  judging.add(a);
+  msg.textContent="JEVで判定中… 保存や再生はすぐにできます。";
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),14500);
+  const active=()=>client?.auth.currentUser===user&&el("jevAuto").checked;
+  try{
+    const token=await user.getIdToken();
+    if(!active())return;
+    if(controller.signal.aborted)throw Error();
+    const res=await fetch("https://kiji-listen-jev.ktarooo11738.workers.dev/rank",{
+      method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+      mode:"cors",credentials:"omit",referrerPolicy:"no-referrer",redirect:"error",
+      signal:controller.signal,body:JSON.stringify({passages:candidates.map(c=>c.text)})
+    });
+    if(!res.ok)throw Error(String(res.status));
+    const {results}=await res.json();
+    if(!active())return;
+    if(!Array.isArray(results)||results.length!==candidates.length)throw Error();
+    const picks=results.map(({index,score,reason},i)=>{
+      if(index!==i||!Number.isFinite(score)||score<0||score>3||!Object.hasOwn(reasonText,reason))throw Error();
+      const {start,end}=candidates[i];
+      return {start,end,score,reason};
+    }).sort((x,y)=>y.score-x.score);
+    a.jev=picks;
+    if(choice===a){
+      msg.textContent="JEV判定済み";
+      el("preview").replaceChildren(articleCard(a,true));
+    }
+    if(doc&&!doc.clip&&doc.postId===a.postId&&doc.body===a.body&&field.value===a.body){
+      doc.jev=picks;
+      if(state!=="busy")drawFocus();
+    }
+    const saved=later.find(r=>r.postId===a.postId&&r.body===a.body);
+    if(saved&&!saved.jev){
+      saved.jev=picks;saved.changedAt=Date.now();
+      if(storeList(laterKey,later))pushArticle(saved,false);
+      showRecent();
+    }
+  }catch(error){
+    if(choice===a&&active())msg.textContent="端末内で判定しました。JEVに接続できませんでした"+(/^\d{3}$/.test(error.message)?"（"+error.message+"）":"")+"。";
+  }finally{clearTimeout(timer);judging.delete(a)}
+}
 function recommendation(a,stars){
   const {top,parts,promo,relevant}=inspectArticle(a);
   const related=describe(a).tags.find(t=>(stars.get(t)||0)-(a.starred?1:0)>=2);
+  const ranked=jevRecommendation(a,related);
+  if(ranked)return ranked;
   const total=top?top.score+(parts.length>1?1:0)+(related?1:0):0;
   const score=parts.some(p=>p.specific)?total:Math.min(8,total);
   const label=score>=9?"まず聴く":score?"要点で十分":"見送り候補";
@@ -1147,7 +1262,11 @@ function excerptTime(parts){
 }
 function pickBox(item,place,rec){
   const box=node("div","pick"+(rec.score>=9?" top":rec.score?"":" low"));
-  box.append(node("strong","",rec.label),document.createTextNode(rec.why));
+  if(rec.jev){
+    box.append(node("span","jevBadge","JEV"),node("strong","",rec.label));
+    if(rec.parts.length)box.append(document.createTextNode("全文 約"+describe(item).minutes+"分 → "+excerptTime(rec.parts)));
+    box.append(node("div","reason",rec.why));
+  }else box.append(node("strong","",rec.label),document.createTextNode(rec.why));
   if(!rec.parts.length)return box;
   const play=node("button","short","▶ 要点だけ聴く・"+excerptTime(rec.parts));
   play.onclick=e=>{e.stopPropagation();hearParts(item,place,rec.parts)};
@@ -1155,7 +1274,7 @@ function pickBox(item,place,rec){
   if(place!=="history"){
     const details=node("details");
     details.onclick=e=>e.stopPropagation();
-    details.append(node("summary","","選んだ箇所を見る（"+rec.parts.length+"）"));
+    details.append(node("summary","",(rec.jev?"聴きどころを選ぶ":"選んだ箇所を見る")+"（"+rec.parts.length+"）"));
     for(const part of rec.parts){
       const button=node("button","part");
       const pos=part.percent===0?"冒頭":part.percent+"%付近";
@@ -1244,7 +1363,7 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
   story.prepend(node("h3","",d.title));
   card.append(head,story);
   if(!past&&d.summary){
-    const focus=rec.parts[0]?.text;
+    const focus=(rec.jev?rec.parts.find(p=>p.reason==="limit"):null)?.text||rec.parts[0]?.text;
     card.append(node("p","summary",focus&&focus.length<=110&&!focus.startsWith(d.title)?focus:d.summary));
   }
   if(!past||rec.score)card.append(pickBox(item,preview?"share":past?"history":"later",rec));
@@ -1342,7 +1461,7 @@ function composer(open){
   el("add").setAttribute("aria-expanded",String(open));
   el("add").textContent=open?"閉じる":"＋ 追加";
 }
-function previewArticle(a){
+function previewArticle(a,fresh=false){
   const prior=later.find(r=>same(r,a));
   const played=recent.find(r=>same(r,a));
   choice={...a,starred:prior?.starred??played?.starred??false,savedAt:prior?.savedAt};
@@ -1350,7 +1469,10 @@ function previewArticle(a){
   settings(false);
   el("choice").hidden=el("new").hidden=false;
   el("new").textContent="ホームに戻る";
+  if(fresh||publicPreviews.has(a))publicPreviews.add(choice);
+  if(prior?.body===a.body&&prior.jev)choice.jev=prior.jev;
   el("preview").replaceChildren(articleCard(choice,true));
+  rankPublic(choice);
   el("saveLater").textContent=prior?"保存済みのリストを見る":"「あとで聴く」に保存";
   el("listenNow").textContent="▶ 全文を今すぐ聴く・約"+describe(choice).minutes+"分";
   notice("");window.scrollTo(0,0);
@@ -1594,6 +1716,7 @@ function watch(user){
   stopWatching();
   const token=generation;
   syncAccount(user);
+  if(choice)rankPublic(choice);
   const {db,fire}=client;
   const ref=db.collection(fire,"users",user.uid,"articles");
   let first=true;
@@ -1716,7 +1839,7 @@ const browserAudio=(()=>{
    if(state==="playing" || finished){
      const previous=recent.find(r=>r.body===key);
      const item={body:key,saved,original:doc.original,changedAt:lastSave,playedAt:lastSave,origin:doc.origin,headline:doc.headline,
-       postId:doc.postId,savedAt:doc.savedAt,starred:force&&lastUpload===0?doc.starred:previous?.starred??doc.starred,duration,finished,partSamples:current.samples.slice(0,current.known)};
+       postId:doc.postId,jev:doc.jev,savedAt:doc.savedAt,starred:force&&lastUpload===0?doc.starred:previous?.starred??doc.starred,duration,finished,partSamples:current.samples.slice(0,current.known)};
      recent=[item,...recent.filter(row=>!same(row,item))];
    }else{
      // Seeking while paused only changes the resume position.
@@ -2003,7 +2126,7 @@ const browserAudio=(()=>{
    }
    if(start!==revision||input.value!==before||!available())return;
    if(!article){info.textContent="投稿を取得できませんでした。"+fallback;return}
-   previewArticle({body:article.text,lang:article.lang,origin:article.origin,headline:article.headline,postId:id});
+   previewArticle({body:article.text,lang:article.lang,origin:article.origin,headline:article.headline,postId:id},true);
  };
  el("copySetup").onclick=async()=>{
    try {
