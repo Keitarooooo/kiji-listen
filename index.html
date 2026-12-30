@@ -160,7 +160,25 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 .tags{gap:5px;flex-wrap:wrap}
 .tags span{border-radius:30px;padding:4px 10px;font-weight:600;font-size:11.5px;line-height:1.4;background:#f0f1f2}
 #recentList .listen{margin-left:auto;color:white;background:var(--primary);padding:0 15px;font-weight:700}
-#recentList article{cursor:pointer}
+#recentList article{cursor:pointer;margin-top:10px}
+#listTools{margin:6px 1px -4px}
+#resultCount{font-variant-numeric:tabular-nums}
+#sortOrder{appearance:none;color:var(--action);border:0;background:transparent;padding:0 22px 0 8px;text-align:right;font-size:13px}
+#listTools label{position:relative}
+#listTools label:after{content:"";position:absolute;right:5px;top:16px;width:7px;height:7px;transform:rotate(45deg);border:solid var(--action);border-width:0 1.8px 1.8px 0;pointer-events:none}
+#recentList .byline{gap:0}
+.meta{flex:1;min-width:0;display:flex;align-items:baseline;flex-wrap:wrap;gap:0 7px}
+#recentList .star{margin:0}
+.trash{display:grid;place-items:center;border:0;color:var(--muted);width:44px;margin-right:-8px;padding:0}
+.trash:active:not(:disabled){color:#ac3030;background:#ffefec}
+#deleteDialog{border:1px solid #354652;border-radius:18px;background:white;color:var(--ink);padding:20px;width:min(360px,92%);margin:auto}
+#deleteDialog::backdrop{background:rgba(15,32,43,.45)}
+#deleteDialog h2{font-size:17px;margin:0 0 10px}
+#deleteDialog p{font-size:14px;line-height:1.6;margin:8px 0}
+#deleteDialog #removeTitle{color:var(--ink);font-weight:650;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#deleteDialog .row{margin-top:18px}
+#deleteDialog button{flex:1;padding-inline:4px}
+#confirmDelete{background:#b63230;border-color:#b63230;color:white}
 #recentList .empty{padding:18px 10px;text-align:center;color:var(--muted)}
 .past .story h3{font-size:16px}
 .past progress{display:block;appearance:none;border:0;width:100%;height:5px;background:#e9edef;accent-color:var(--primary);border-radius:6px;overflow:hidden;margin-top:13px}
@@ -351,11 +369,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <button id="historyTab" aria-pressed="false">再生履歴</button>
 </nav>
 <div id="searchBar" class="row" hidden>
-<input id="query" type="search" placeholder="記事・投稿者・保存日" aria-label="記事を検索">
+<input id="query" type="search" placeholder="キーワード・投稿者・日付" aria-label="記事を検索">
 <button id="closeSearch" class="link" aria-label="検索を閉じる">×</button>
 </div>
 <div id="topics" aria-label="タグで絞り込み"></div>
+<div class="row" id="listTools">
+<small id="resultCount" role="status"></small>
+<label><select id="sortOrder" aria-label="並べ替え">
+<option value="new">新しい順</option><option value="old">古い順</option><option value="stars">重要な順</option>
+</select></label></div>
 <div id="recentList" aria-live="polite"></div>
+<dialog id="deleteDialog" aria-labelledby="removeHeading" aria-describedby="removeTitle removeNote">
+<h2 id="removeHeading">この記事を削除しますか？</h2>
+<p id="removeTitle"></p>
+<p id="removeNote">「あとで聴く」と再生履歴の両方から削除します。同期先にも反映されます。元には戻せません。</p>
+<div class="row"><button id="cancelDelete" autofocus>キャンセル</button><button id="confirmDelete">削除する</button></div>
+</dialog>
 <button id="more" class="link" hidden></button>
 </section>
 <div id="setup" hidden>
@@ -636,6 +665,7 @@ async function openArticle(text,{lang="",origin="直接入力",headline,starred,
     doc.headline=headline;
     doc.postId=postId;
     doc.fromLater=fromLater;
+    if(!fromLater)doc.openedAt=Date.now();
     const prior=recent.find(a=>same(a,doc));
     doc.starred=starred??prior?.starred;
     doc.savedAt=savedAt??prior?.savedAt;
@@ -829,6 +859,7 @@ rate.onchange=()=>{if(state==="playing"||state==="paused")send("speed")};
 </script>
 <script>
 const symbols={
+ trash:'<path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/>',
  search:'<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>',
  add:'<path d="M12 4v16M4 12h16"/>',
  mark:'<path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z"/>',
@@ -856,7 +887,8 @@ const topics=[
 const emoji=Object.fromEntries(topics.map(([name,icon])=>[name,icon]));
 emoji.重要="⭐";emoji.記事="📰";
 const recentKey="kiji-listen-recent",laterKey="kiji-listen-later";
-let recent=[],later=[],view="later",filterTag="",expanded=false,choice=null;
+const pageSize=5;
+let recent=[],later=[],view="later",filterTag="",limit=pageSize,choice=null;
 const infoCache=new WeakMap();
 function describe(item){
   if(infoCache.has(item))return infoCache.get(item);
@@ -942,7 +974,9 @@ function articleCard(item,preview=false){
   const d=describe(item),past=!preview&&view==="history";
   const card=node("article","paper"),head=node("div","byline"),star=node("button","star");
   const stamp=past?dateLabel(item.playedAt,true):item.savedAt?dateLabel(item.savedAt)+" 保存":"";
-  head.append(node("strong","",item.origin||"記事"),node("span","",stamp),star);
+  const meta=node("div","meta");
+  meta.append(node("strong","",item.origin||"記事"),node("span","",stamp));
+  head.append(meta,star);
   function paintStar(){
     star.setAttribute("aria-pressed",String(!!item.starred));
     star.setAttribute("aria-label",item.starred?"重要から外す":"重要にする");
@@ -967,6 +1001,16 @@ function articleCard(item,preview=false){
   const foot=node("div","foot"),tags=node("div","tags");
   addTags(tags,d.tags);foot.append(tags);card.append(foot);
   if(preview)return card;
+  const trash=node("button","trash");
+  trash.setAttribute("aria-label","削除："+d.title);
+  trash.innerHTML=ico("trash",18);
+  trash.onclick=e=>{
+    e.stopPropagation();
+    el("removeTitle").textContent=d.title;
+    el("confirmDelete").onclick=()=>removeArticle(item);
+    el("deleteDialog").showModal();
+  };
+  head.append(trash);
   const label=past?(item.saved>=1?clock(item.saved)+" から":"最初から"):"約"+d.minutes+"分";
   const playButton=node("button","listen",label);
   playButton.setAttribute("aria-label",d.title+"を聴く "+label);
@@ -990,34 +1034,49 @@ function showRecent(){
   el("historyTab").setAttribute("aria-pressed",String(past));
   el("laterTab").setAttribute("aria-pressed",String(!past));
   list.classList.toggle("past",past);
-  const q=el("query").value.trim().normalize("NFKC").toLowerCase();
-  const rows=(past?recent:later).filter(a=>!q||[a.body,a.original,a.headline,a.origin,dateLabel(a.savedAt),dateLabel(a.playedAt),...describe(a).tags].join(" ").normalize("NFKC").toLowerCase().includes(q));
+  const q=el("query").value.normalize("NFKC").trim().toLowerCase();
+  const terms=q.split(/\s+/);
+  const rows=(past?recent:later).filter(a=>{
+    if(!q)return true;
+    const text=[a.body,a.original,a.headline,a.origin,dateLabel(a.savedAt),dateLabel(a.playedAt),...describe(a).tags].join(" ").normalize("NFKC").toLowerCase();
+    return terms.every(word=>text.includes(word));
+  });
   const counts=new Map([["重要",0]]);
   for(const a of rows){
     for(const t of describe(a).tags)counts.set(t,(counts.get(t)||0)+1);
     if(a.starred)counts.set("重要",counts.get("重要")+1);
   }
-  if(!counts.get(filterTag))filterTag="";
+  if(filterTag&&!counts.has(filterTag))counts.set(filterTag,0);
   const topicsBox=el("topics");
   topicsBox.replaceChildren();
-  if(rows.length)for(const [t,count] of counts){
+  if(rows.length||filterTag)for(const [t,count] of counts){
     const b=node("button","",t+emoji[t]);
     b.dataset.tag=t;
-    b.disabled=!count;
+    b.disabled=!count&&filterTag!==t;
     b.setAttribute("aria-pressed",String(filterTag===t));
     b.append(node("b","",count));
-    b.onclick=()=>{notice("");filterTag=filterTag===t?"":t;expanded=false;showRecent()};
+    b.onclick=()=>{notice("");filterTag=filterTag===t?"":t;limit=pageSize;showRecent()};
     topicsBox.append(b);
   }
   const filtered=rows.filter(a=>!filterTag||(filterTag==="重要"?a.starred:describe(a).tags.includes(filterTag)));
-  const limit=past?3:2;
-  list.replaceChildren(...(expanded?filtered:filtered.slice(0,limit)).map(a=>articleCard(a)));
-  if(!filtered.length)list.append(node("p","empty",q?"該当する記事がありません":past?"再生履歴はまだありません":"あとで聴く記事はありません"));
-  el("more").hidden=filtered.length<=limit;
-  el("more").textContent=expanded?"折りたたむ ⌃":"残り"+(filtered.length-limit)+"件を表示 ⌄";
+  const order=el("sortOrder").value;
+  const stamp=a=>(past?a.playedAt:a.savedAt)||0;
+  filtered.sort((a,b)=>{
+    if(order==="stars" && !!a.starred!==!!b.starred)return a.starred?-1:1;
+    if(!stamp(a)||!stamp(b))return stamp(b)-stamp(a);
+    return order==="old"?stamp(a)-stamp(b):stamp(b)-stamp(a);
+  });
+  const n=filtered.length,visible=filtered.slice(0,limit);
+  el("listTools").hidden=!(past?recent:later).length;
+  el("resultCount").textContent=n>limit?n+"件中 "+visible.length+"件を表示":n+"件";
+  list.replaceChildren(...visible.map(a=>articleCard(a)));
+  if(!n)list.append(node("p","empty",(q||filterTag)?"該当する記事がありません":past?"再生履歴はまだありません":"あとで聴く記事はありません"));
+  el("more").hidden=n<=pageSize;
+  el("more").dataset.fold=String(n<=limit);
+  el("more").textContent=n<=limit?"折りたたむ ⌃":"次の"+Math.min(pageSize,n-limit)+"件を表示 ⌄";
 }
 function switchTab(name){
-  notice("");view=name;filterTag="";expanded=false;el("query").value="";
+  notice("");view=name;filterTag="";limit=pageSize;el("query").value="";
   el("searchBar").hidden=true;el("find").setAttribute("aria-expanded","false");
   showRecent();
 }
@@ -1070,8 +1129,14 @@ el("laterTab").insertAdjacentHTML("afterbegin",ico("mark",16));
 el("historyTab").insertAdjacentHTML("afterbegin",ico("past",17));
 el("laterTab").onclick=()=>switchTab("later");
 el("historyTab").onclick=()=>switchTab("history");
-el("more").onclick=()=>{notice("");expanded=!expanded;showRecent()};
-el("query").oninput=()=>{expanded=false;showRecent()};
+el("sortOrder").onchange=()=>{limit=pageSize;showRecent()};
+el("more").onclick=()=>{
+  const fold=el("more").dataset.fold==="true";
+  limit=fold?pageSize:limit+pageSize;
+  showRecent();
+  if(fold)el("listTools").scrollIntoView({block:"center"});
+};
+el("query").oninput=()=>{limit=pageSize;showRecent()};
 el("find").onclick=()=>{
   notice("");
   if(!el("library").hidden && !el("searchBar").hidden){switchTab(view);return}
@@ -1084,6 +1149,10 @@ later=readList(laterKey);
 composer(!recent.length&&!later.length);
 switchTab(!later.length&&recent.length?"history":"later");
 window.addEventListener("storage",e=>{
+  if(e.key===removedKey && doc){
+    const active=doc;
+    articleId(active).then(id=>{if((readRemoved().get(id)||0)>=(active.openedAt||changed(active)))active.discarded=true});
+  }
   if(!e.key||e.key===recentKey)recent=readList(recentKey).slice(0,10);
   if(!e.key||e.key===laterKey)later=readList(laterKey);
   showRecent();
@@ -1112,26 +1181,99 @@ function syncAccount(user){
   el("syncUser").textContent=user?"同期先　"+user.email:"";
 }
 function changed(row){return row.changedAt||row.playedAt||row.savedAt||1}
+const removedKey="kiji-listen-removed";
+function readRemoved(){
+  try{return new Map(JSON.parse(localStorage.getItem(removedKey)||"[]"))}
+  catch{return new Map()}
+}
+async function articleId(item){
+  const identity=item.postId?"x:"+item.postId:"text:"+(item.original||item.body);
+  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(identity));
+  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+}
+el("cancelDelete").onclick=()=>el("deleteDialog").close();
+el("deleteDialog").onclose=()=>{
+  el("removeTitle").textContent="";
+  el("confirmDelete").onclick=null;
+};
+async function removeArticle(item){
+  el("deleteDialog").close();
+  try{
+    const id=await articleId(item);
+    const deletedAt=Math.max(Date.now(),changed(item)+1);
+    const marks=readRemoved();
+    marks.set(id,deletedAt);
+    const matches=a=>item.postId?a.postId===item.postId:!a.postId&&same(a,item);
+    const nextLater=later.filter(a=>!matches(a)),nextRecent=recent.filter(a=>!matches(a));
+    if(nextLater.length!==later.length && !storeList(laterKey,nextLater))return;
+    if(nextRecent.length!==recent.length && !storeList(recentKey,nextRecent))return;
+    later=nextLater;recent=nextRecent;
+    showRecent();
+    if(!storeList(removedKey,[...marks]))return;
+    pushRemoval(id,deletedAt);
+    notice("記事を削除しました。");
+  }catch{notice("削除できません。もう一度お試しください。")}
+}
+// A physical delete would make an offline copy look like a new article at login.
+async function pushRemoval(id,deletedAt){
+  const collection=articles;
+  if(!collection)return;
+  try{
+    await client.db.setDoc(client.db.doc(collection,id),{deletedAt});
+  }catch{
+    if(articles===collection)syncStatus("error","削除の同期が未完了です。接続後に開き直してください。");
+  }
+}
 async function pushArticle(item,history){
   const collection=articles;
   if(!collection||!item)return;
   const value=JSON.parse(JSON.stringify({item,history}));
   try{
-    const identity=item.postId?"x:"+item.postId:"text:"+(item.original||item.body);
-    const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(identity));
-    const id=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
-    if(collection!==articles)return;
+    const id=await articleId(item);
+    if(collection!==articles || changed(item)<=(readRemoved().get(id)||0))return;
     await client.db.setDoc(client.db.doc(collection,id),value);
   }catch{
     if(collection===articles)syncStatus("error","同期できません。端末に保存しました。接続後に開き直してください。");
   }
 }
-function mergeArticles(snapshot,first){
+async function mergeArticles(snapshot,first,token){
+  const marks=readRemoved();
+  const remote=new Map();
+  for(const record of snapshot.docs){
+    const {deletedAt}=record.data();
+    if(Number.isFinite(deletedAt)&&deletedAt>0){
+      remote.set(record.id,deletedAt);
+      marks.set(record.id,Math.max(deletedAt,marks.get(record.id)||0));
+    }
+  }
+  let dirty=false,unread=false;
+  if(marks.size){
+    const old=new Set();
+    const candidates=[...later,...recent];
+    if(doc)candidates.push(doc);
+    await Promise.all(candidates.map(async row=>{
+      const id=await articleId(row);
+      if((marks.get(id)||0)>=(row.openedAt||changed(row)))old.add(row);
+    }));
+    if(token!==generation)return;
+    if(old.has(doc))doc.discarded=true;
+    if(old.size){
+      later=later.filter(a=>!old.has(a));
+      recent=recent.filter(a=>!old.has(a));
+      dirty=true;
+    }
+  }
   const local=[...later.map(item=>({history:false,item})),...recent.map(item=>({history:true,item}))];
   const matched=new Set();
-  let dirty=false,unread=false;
+  const seen=new Set();
   for(const record of snapshot.docs){
+    seen.add(record.id);
     const {history,item}=record.data();
+    const removed=marks.get(record.id);
+    if(removed && (!item||removed>=changed(item))){
+      if(removed>(remote.get(record.id)||0))pushRemoval(record.id,removed);
+      continue;
+    }
     if(typeof history!=="boolean"||typeof item?.body!=="string"||!item.body.trim()||
       (history && !Number.isFinite(item.saved))||!Number.isFinite(changed(item)))continue;
     const found=local.filter(x=>same(x.item,item)).sort((a,b)=>changed(b.item)-changed(a.item));
@@ -1148,6 +1290,7 @@ function mergeArticles(snapshot,first){
     dirty=true;
   }
   if(first){
+    for(const [id,at] of marks)if(!seen.has(id))pushRemoval(id,at);
     const sent=[];
     for(const row of local.sort((a,b)=>changed(b.item)-changed(a.item))){
       if(matched.has(row)||sent.some(r=>same(r,row.item)))continue;
@@ -1179,19 +1322,22 @@ function watch(user){
   const {db,fire}=client;
   const ref=db.collection(fire,"users",user.uid,"articles");
   let first=true;
+  let queue=Promise.resolve();
   syncStatus("wait","同期を確認中…");
   unsubscribe=db.onSnapshot(ref,{includeMetadataChanges:true},snapshot=>{
     if(token!==generation || snapshot.metadata.hasPendingWrites)return;
     if(snapshot.metadata.fromCache){
       syncStatus("wait","接続待ちです。端末内で使用できます。");return;
     }
-    articles=ref;
-    try{
-      if(first||snapshot.docChanges().length)mergeArticles(snapshot,first);
+    queue=queue.then(async()=>{
+      if(token!==generation)return;
+      articles=ref;
+      if(first||snapshot.docChanges().length)await mergeArticles(snapshot,first,token);
+      if(token!==generation)return;
       first=false;
       syncStatus("ok");
       el("syncUser").textContent="同期中　"+user.email;
-    }catch{syncStatus("error","同期データを確認できません。端末の空き容量をご確認ください。")}
+    }).catch(()=>syncStatus("error","同期データを確認できません。端末の空き容量をご確認ください。"));
   },error=>{
     if(token!==generation)return;
     articles=null;
@@ -1269,7 +1415,7 @@ const browserAudio=(()=>{
  }
  let lastSave=0,lastUpload=0;
  function remember(force=true){
-   if(!url || !Number.isFinite(audio.duration))return;
+   if(!url || !Number.isFinite(audio.duration) || doc?.discarded)return;
    lastSave=Date.now();
    const saved=audio.ended?0:audio.currentTime;
    if(state==="playing" || audio.ended){
