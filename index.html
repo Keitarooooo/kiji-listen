@@ -189,7 +189,10 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 #focusTools:empty{display:none}
 #reader:has(#focusTools .pick) #body{height:clamp(120px,23vh,235px)}
 #reader:has(.clipMode) #body{background:#f8fcfd}
-#sortOrder{max-width:135px}
+.scoreLine{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:3px}
+.articleScore{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px}
+.articleScore b{font-size:19px;line-height:1.25;margin-right:3px}
+#sortOrder{max-width:144px}
 
 #listTools{margin:6px 1px -4px}
 #resultCount{font-variant-numeric:tabular-nums}
@@ -413,7 +416,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <div class="row" id="listTools">
 <small id="resultCount" role="status"></small>
 <label><select id="sortOrder" aria-label="並べ替え">
-<option value="recommended">おすすめ順</option><option value="new">新しい順</option><option value="old">古い順</option><option value="stars">重要な順</option>
+<option value="recommended">おすすめ順</option><option value="points">スコアが高い順</option><option value="new">新しい順</option><option value="old">古い順</option><option value="stars">重要な順</option>
 </select></label></div>
 <div id="recentList" aria-live="polite"></div>
 <dialog id="deleteDialog" aria-labelledby="removeHeading" aria-describedby="removeTitle removeNote">
@@ -1045,9 +1048,20 @@ function inspectArticle(item){
   const promo=rows.some(r=>r.promo||r.hype);
   const relevant=rows.some(r=>r.topicsHere.length);
   const result={body,top,promo,relevant,parts:selected.sort((a,b)=>a.start-b.start)};
-  if(item.postId)result.extra=rows.filter(r=>r.useful&&!r.hype)
-    .map(r=>({start:r.at,end:r.end,weight:r.proof+Number(!!r.topicsHere.length)}))
-    .sort((a,b)=>b.weight-a.weight).slice(0,14);
+  if(item.postId){
+    const ranked=rows.filter(r=>r.useful&&!r.hype)
+      .map(r=>({start:r.at,end:r.end,weight:r.proof+Number(!!r.topicsHere.length)}))
+      .sort((a,b)=>b.weight-a.weight);
+    // Keep the highlights, then use spare slots for parts of the article they missed.
+    const third=r=>Math.floor(3*r.start/body.length);
+    const covered=new Set(selected.map(third));
+    const spread=ranked.filter(r=>{
+      if(covered.has(third(r)))return false;
+      covered.add(third(r));
+      return true;
+    });
+    result.extra=[...new Set([...spread,...ranked.slice(0,14)])];
+  }
   insightCache.set(item,result);
   return result;
 }
@@ -1083,11 +1097,13 @@ function jevRecommendation(a,related){
     length+=r.end-r.start;
     parts.push({...r,text:a.body.slice(r.start,r.end),percent:Math.floor(100*r.start/a.body.length),why:reasonText[r.reason][0]});
   }
+  // Include low-scoring excerpts even if they did not make the listening cut.
+  const points=Math.round(100*a.jev.reduce((sum,r)=>sum+r.score,0)/(3*a.jev.length));
   const best=parts[0];
   const score=best?best.score*3.65+(related ? 0.5 : 0):0;
   const label=score>=9?"今聴く":score?"あとで聴く":"今回は見送り";
   const why=best?reasonText[best.reason][1]+(related?" ★ "+related:""):"候補の中に、判断に直結する具体例は少なめです。";
-  return {score,label,why,jev:true,parts:parts.sort((a,b)=>a.start-b.start)};
+  return {score,points,label,why,jev:true,parts:parts.sort((a,b)=>a.start-b.start)};
 }
 function jevCandidates(a){
   const local=inspectArticle(a),out=[];
@@ -1267,8 +1283,14 @@ function excerptTime(parts){
 }
 function pickBox(item,place,rec){
   const box=node("div","pick"+(rec.score>=9?" top":rec.score?"":" low"));
-  if(rec.jev){
-    box.append(node("strong","",rec.label));
+  if(rec.jev||el("sortOrder").value==="points"&&(place==="later"||place==="history")){
+    const line=node("div","scoreLine"),badge=node("span","articleScore");
+    if(rec.points!=null){
+      badge.append(node("b","",rec.points),document.createTextNode(" / 100点"));
+      badge.setAttribute("aria-label","記事のスコア "+rec.points+"点、100点満点");
+    }else badge.textContent="未採点";
+    line.append(node("strong","",rec.label),badge);
+    box.append(line);
     if(rec.parts.length)box.append(document.createTextNode("全文 約"+describe(item).minutes+"分 → "+excerptTime(rec.parts)));
     box.append(node("div","reason",rec.why));
   }else box.append(node("strong","",rec.label),document.createTextNode(rec.why));
@@ -1372,7 +1394,7 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
     const focus=(rec.jev?rec.parts.find(p=>p.reason==="limit"):null)?.text||rec.parts[0]?.text;
     card.append(node("p","summary",focus&&focus.length<=110&&!focus.startsWith(d.title)?focus:d.summary));
   }
-  if(!preview&&(!past||rec.score))card.append(pickBox(item,past?"history":"later",rec));
+  if(!preview&&(!past||rec.score||rec.jev||el("sortOrder").value==="points"))card.append(pickBox(item,past?"history":"later",rec));
   const foot=node("div","foot"),tags=node("div","tags");
   addTags(tags,d.tags);foot.append(tags);card.append(foot);
   if(preview)return card;
@@ -1442,6 +1464,10 @@ function showRecent(){
   };
   const stamp=a=>(past?a.playedAt:a.savedAt)||0;
   filtered.sort((a,b)=>{
+    if(order==="points"){
+      const diff=(rec(b).points??-1)-(rec(a).points??-1);
+      if(diff)return diff;
+    }
     if(order==="recommended"&&rec(a).score!==rec(b).score)return rec(b).score-rec(a).score;
     if(order==="stars" && !!a.starred!==!!b.starred)return a.starred?-1:1;
     if(!stamp(a)||!stamp(b))return stamp(b)-stamp(a);
