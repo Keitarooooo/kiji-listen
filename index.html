@@ -1144,7 +1144,7 @@ el("find").onclick=()=>{
   composer(false);el("searchBar").hidden=false;el("find").setAttribute("aria-expanded","true");el("query").focus();
 };
 el("closeSearch").onclick=()=>switchTab(view);
-recent=readList(recentKey).slice(0,10);
+recent=readList(recentKey);
 later=readList(laterKey);
 composer(!recent.length&&!later.length);
 switchTab(!later.length&&recent.length?"history":"later");
@@ -1153,7 +1153,7 @@ window.addEventListener("storage",e=>{
     const active=doc;
     articleId(active).then(id=>{if((readRemoved().get(id)||0)>=(active.openedAt||changed(active)))active.discarded=true});
   }
-  if(!e.key||e.key===recentKey)recent=readList(recentKey).slice(0,10);
+  if(!e.key||e.key===recentKey)recent=readList(recentKey);
   if(!e.key||e.key===laterKey)later=readList(laterKey);
   showRecent();
 });
@@ -1224,10 +1224,16 @@ async function pushRemoval(id,deletedAt){
     if(articles===collection)syncStatus("error","削除の同期が未完了です。接続後に開き直してください。");
   }
 }
-async function pushArticle(item,history){
+async function pushArticle(item,history,playing=false){
   const collection=articles;
   if(!collection||!item)return;
-  const value=JSON.parse(JSON.stringify({item,history}));
+  // One Firestore document per article. Saving it again must not replace its playback record.
+  const played=history?item:recent.find(row=>same(row,item));
+  const queued=history?(playing?null:later.find(row=>same(row,item))):item;
+  const value=JSON.parse(JSON.stringify(played && queued ? {
+    history:true,item:{...played,changedAt:changed(item)},
+    queued:{...queued,body:queued.body===(played.original||played.body)?undefined:queued.body}
+  }:{item,history}));
   try{
     const id=await articleId(item);
     if(collection!==articles || changed(item)<=(readRemoved().get(id)||0))return;
@@ -1268,7 +1274,7 @@ async function mergeArticles(snapshot,first,token){
   const seen=new Set();
   for(const record of snapshot.docs){
     seen.add(record.id);
-    const {history,item}=record.data();
+    const {history,item,queued}=record.data();
     const removed=marks.get(record.id);
     if(removed && (!item||removed>=changed(item))){
       if(removed>(remote.get(record.id)||0))pushRemoval(record.id,removed);
@@ -1280,13 +1286,26 @@ async function mergeArticles(snapshot,first,token){
     for(const row of found)matched.add(row);
     const current=found[0];
     if(current && changed(current.item)>=changed(item)){
+      // A local re-save may predate the first cloud snapshot on this device.
+      if(history && !found.some(row=>row.history) && !current.history){
+        recent.push(item);
+        dirty=true;
+      }
       if(first && changed(current.item)>changed(item))pushArticle(current.item,current.history);
       continue;
     }
     later=later.filter(row=>!same(row,item));
-    recent=recent.filter(row=>!same(row,item));
-    if(history)recent.push(item);
-    else {later.push(item);unread=true}
+    if(history){
+      recent=recent.filter(row=>!same(row,item));
+      recent.push(item);
+      if(queued){
+        later.push({...queued,body:queued.body||item.original||item.body,changedAt:changed(item)});
+        unread=true;
+      }
+    }else{
+      later.push(item);unread=true;
+      if(found.some(row=>row.history))pushArticle(item,false);
+    }
     dirty=true;
   }
   if(first){
@@ -1300,7 +1319,6 @@ async function mergeArticles(snapshot,first,token){
   }
   if(!dirty)return;
   recent.sort((a,b)=>(b.playedAt||0)-(a.playedAt||0));
-  recent=recent.slice(0,10);
   later.sort((a,b)=>(b.savedAt||0)-(a.savedAt||0));
   for(const [key,list] of [[recentKey,recent],[laterKey,later]]){
     if(localStorage.getItem(key)!==JSON.stringify(list))storeList(key,list);
@@ -1422,19 +1440,19 @@ const browserAudio=(()=>{
      const previous=recent.find(r=>r.body===key);
      const item={body:key,saved,original:doc.original,changedAt:lastSave,playedAt:lastSave,origin:doc.origin,headline:doc.headline,
        postId:doc.postId,savedAt:doc.savedAt,starred:force&&lastUpload===0?doc.starred:previous?.starred??doc.starred,duration:audio.duration,finished:audio.ended};
-     recent=[item,...recent.filter(row=>!same(row,item))].slice(0,10);
+     recent=[item,...recent.filter(row=>!same(row,item))];
    }else{
      // Seeking while paused only changes the resume position.
      const prior=recent.find(row=>row.body===key);
      if(!prior || prior.saved===saved)return;
      prior.saved=saved;prior.changedAt=lastSave;
    }
-   if(!storeList(recentKey,recent))return;
+   const stored=storeList(recentKey,recent);
    if(force || lastSave-lastUpload>=30000){
      lastUpload=lastSave;
-     pushArticle(recent.find(r=>r.body===key),true);
+     pushArticle(recent.find(r=>r.body===key),true,true);
    }
-   if(state==="playing" && later.length){
+   if(stored && state==="playing" && later.length){
      const remaining=later.filter(row=>!same(row,recent[0]));
      if(remaining.length!==later.length && storeList(laterKey,remaining))later=remaining;
    }
