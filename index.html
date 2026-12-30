@@ -117,6 +117,13 @@ header:has(#new:not([hidden])){position:sticky;top:0;z-index:2;background:white}
 #syncBox #syncClose{width:44px;font-size:22px}
 #syncStatus{margin:8px 0}
 #syncStatus:empty{display:none}
+#appUpdate{margin:12px 0;padding:12px 14px 8px;background:var(--soft);color:var(--action);border:1px solid #a9ccdc;border-radius:16px}
+#appUpdate p{color:inherit;font-weight:650;font-size:14px}
+#appUpdate .row{justify-content:flex-end;margin-top:4px;gap:12px}
+#appUpdate button{padding-inline:16px}
+#applyUpdate{min-height:44px;font-size:13px}
+#pending:not([hidden])~#entry #appUpdate,
+#entry:has(#library[hidden],#syncBox:not([hidden]),#searchBar:not([hidden]),#deleteDialog[open]) #appUpdate{display:none}
 @media(max-width:355px){#syncToggle,#find{width:34px}#add{padding-inline:8px}header{padding-inline:7px}.brand{font-size:14px}}
 header:has(#new:not([hidden])) #homeActions{display:none}
 #notice:not([hidden]),#pending:not([hidden]){margin-top:12px}
@@ -337,6 +344,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <button id="pending" hidden>共有した記事を開く</button>
 <p id="notice" role="status" hidden></p>
 <section id="entry">
+<section id="appUpdate" aria-label="アプリの更新" hidden>
+<p id="updateMessage" role="status">新しいバージョンがあります</p>
+<div class="row">
+<button id="laterUpdate" class="link">あとで</button>
+<button id="applyUpdate" class="primary">更新する</button>
+</div>
+</section>
 <section class="paper" id="syncBox" hidden>
 <div class="row"><h2>記事の同期</h2><button class="link" id="syncClose" aria-label="設定を閉じる">×</button></div>
 <div id="syncLogin">
@@ -1644,6 +1658,45 @@ const browserAudio=(()=>{
  window.addEventListener("hashchange",route);
  refresh();
  route();
+
+ // Compare the loaded HTML with the same Pages path without downloading its voice assets.
+ const loadedAt=Date.parse(document.lastModified);
+ const offer=el("appUpdate"),apply=el("applyUpdate"),message=el("updateMessage");
+ let checking=false;
+ async function checkUpdate(install=false){
+   if(checking||document.hidden||!Number.isFinite(loadedAt)||!/^https?:$/.test(location.protocol))return;
+   if(install&&(!available()||input.value||pending||!offer.getClientRects().length))return;
+   checking=true;
+   apply.disabled=el("laterUpdate").disabled=true;
+   if(install)message.textContent="更新を確認中…";
+   const controller=new AbortController();
+   const timer=setTimeout(()=>controller.abort(),8000);
+   try{
+     const url=new URL(location.href);
+     url.hash="";
+     url.search="?check="+Date.now();
+     const response=await fetch(url,{method:"HEAD",cache:"no-store",mode:"same-origin",
+       credentials:"omit",referrerPolicy:"no-referrer",redirect:"error",signal:controller.signal});
+     const latest=Date.parse(response.headers.get("Last-Modified"));
+     if(!response.ok||!response.headers.get("Content-Type")?.startsWith("text/html")||!Number.isFinite(latest))throw Error();
+     offer.hidden=latest<=loadedAt;
+     message.textContent="新しいバージョンがあります";
+     if(install&&!document.hidden&&available()&&!input.value&&!pending&&offer.getClientRects().length){
+       url.search="?v="+latest;
+       location.replace(url.href);
+     }
+   }catch{
+     if(install)message.textContent="更新を確認できません。通信状況をご確認ください。";
+   }finally{
+     clearTimeout(timer);
+     checking=false;
+     apply.disabled=el("laterUpdate").disabled=false;
+   }
+ }
+ el("laterUpdate").onclick=()=>{offer.hidden=true};
+ apply.onclick=()=>checkUpdate(true);
+ window.addEventListener("pageshow",()=>checkUpdate());
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkUpdate()});
 })();
 </script>
 <!-- Simulacra Inc. chibi-runtime 0.6.0, chibi-tts and chibi-yomi int4. Offline loader and sentence batching adapted for Scripting. -->
