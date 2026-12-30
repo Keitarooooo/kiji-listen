@@ -128,13 +128,12 @@ header:has(#new:not([hidden])){position:sticky;top:0;z-index:2;background:white}
 header:has(#new:not([hidden])) #homeActions{display:none}
 #notice:not([hidden]),#pending:not([hidden]){margin-top:12px}
 .paper{background:white;border:1px solid #354652;border-radius:17px;margin-top:14px;padding:15px}
-#jevControl{margin:6px 0 10px}
-#jevControl label{display:flex;gap:8px;align-items:center;min-height:44px;color:var(--action);font-size:13px;font-weight:600}
-#jevAuto{margin:0;width:19px;height:19px;accent-color:var(--primary)}
-#jevState{display:block;color:var(--muted);line-height:1.5}
-.pick .jevBadge{font-size:11px;border-radius:6px;padding:2px 6px;background:white;color:var(--action);margin-right:6px}
+#rankStatus{display:block;margin:0 3px;color:var(--muted)}
+#rankStatus:empty{display:none}
+#skipShare{color:var(--muted)}
+#choice .pick{margin-bottom:6px}
 .pick .reason{margin-top:5px}
-.pick:has(.jevBadge) button.short:not(:disabled),#choice .pick:has(.jevBadge) button.short{background:var(--primary);color:white;border-color:var(--primary)}
+.pick.top button.short:not(:disabled),#choice .pick.top button.short{background:var(--primary);color:white;border-color:var(--primary)}
 #choice h1{margin:19px 2px 6px;font-size:18px}
 #choice .paper{margin-top:10px}
 #choice button:not(.star),#saveInput,#more{width:100%;margin-top:12px}
@@ -433,13 +432,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 </section>
 <section id="choice" hidden>
 <h1>Xから共有された記事</h1>
-<div id="jevControl">
-<label><input id="jevAuto" type="checkbox">公開X記事をJEVで自動判定</label>
-<small id="jevState" role="status"></small>
-</div>
+<small id="rankStatus" role="status"></small>
 <div id="preview"></div>
 <button class="primary" id="saveLater">「あとで聴く」に保存</button>
 <button id="listenNow" class="link">今すぐ聴く</button>
+<button id="skipShare" class="link">今回は見送る</button>
 </section>
 <section id="reader" class="paper" hidden>
 <div class="story"><div><h2 id="title"></h2><div class="tags" id="readerTags"></div></div>
@@ -1065,8 +1062,7 @@ function interestsFromStars(){
   return counts;
 }
 // Only articles just retrieved from the public X endpoint can start a request.
-const jevSetting="kiji-jev-auto";
-const publicPreviews=new WeakSet(), judging=new WeakSet();
+const pendingRanks=new Map();
 const reasonText={
   evidence:["効果を確かめる数字","提案の根拠にするなら、何と比べてどれだけ変わったかを確認。"],
   limit:["適用できない条件","導入を判断する前に、対象外の条件や失敗したケースに注目。"],
@@ -1089,14 +1085,24 @@ function jevRecommendation(a,related){
   }
   const best=parts[0];
   const score=best?best.score*3.65+(related ? 0.5 : 0):0;
-  const label=score>=9?"まず聴く":score?"要点で十分":"見送り候補";
+  const label=score>=9?"今聴く":score?"あとで聴く":"今回は見送り";
   const why=best?reasonText[best.reason][1]+(related?" ★ "+related:""):"候補の中に、判断に直結する具体例は少なめです。";
   return {score,label,why,jev:true,parts:parts.sort((a,b)=>a.start-b.start)};
 }
 function jevCandidates(a){
   const local=inspectArticle(a),out=[];
   let budget=Math.min(1100,Math.floor(a.body.length*.75));
-  for(const {start,end} of [...local.parts,...(local.extra||[])]){
+  const options=[...local.parts,...(local.extra||[])];
+  // If a single sentence exceeds the excerpt budget, use a complete clause only.
+  if(local.extra?.length===1&&local.extra[0].end-local.extra[0].start>budget){
+    const {start,end}=local.extra[0];
+    const line=a.body.slice(start,end);
+    if(!/https?:|www\.|@|\d[\d ()-]{6,}|AIza|Bearer\s|api[_ -]?key|パスワード|秘密鍵|sk-/i.test(line)){
+      const cut=line.slice(0,budget).search(/[、，,；;：:][^、，,；;：:]*$/);
+      if(cut>=7)options.push({start,end:start+cut});
+    }
+  }
+  for(const {start,end} of options){
     if(end-start>budget||end-start>330||out.some(p=>p.start<end&&start<p.end))continue;
     const text=a.body.slice(start,end).replace(/https?:\/\/\S+|www\.\S+|[\w.+-]*@[\w.-]+|\+?\d[\d ()-]{8,}\d/gi,"…").trim();
     if(text.length<7||/AIza[\w-]{25}|Bearer\s|api[_ -]?key|パスワード|秘密鍵|sk-[\w-]{15}/i.test(text))continue;
@@ -1105,26 +1111,20 @@ function jevCandidates(a){
   }
   return out;
 }
-try{el("jevAuto").checked=localStorage.getItem(jevSetting)==="1"}catch{}
-el("jevAuto").onchange=()=>{
-  try{localStorage.setItem(jevSetting,el("jevAuto").checked?"1":"0")}catch{}
-  if(choice)rankPublic(choice);
-};
 async function rankPublic(a){
-  if(!publicPreviews.has(a)||a!==choice)return;
-  const msg=el("jevState"),user=client?.auth.currentUser;
-  if(!el("jevAuto").checked){msg.textContent="オンにすると、記事の抜粋を最大5か所までCloudflare経由でTypeSafeに送ります。";return}
-  if(a.jev){msg.textContent="JEV判定済み";return}
-  if(!user){msg.textContent="端末内で判定しました。JEVにはホームの雲マークからログインしてください。";return}
-  if(judging.has(a))return;
-  const candidates=jevCandidates(a);
-  if(!candidates.length){msg.textContent="送信できる抜粋がないため端末内で判定しました。";return}
-  judging.add(a);
-  msg.textContent="JEVで判定中… 保存や再生はすぐにできます。";
+  const msg=el("rankStatus");
+  const request=Symbol();
+  pendingRanks.set(a.postId,request);
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),14500);
-  const active=()=>client?.auth.currentUser===user&&el("jevAuto").checked;
   try{
+    await authReady;
+    const user=client?.auth.currentUser;
+    const active=()=>user && client?.auth.currentUser===user && pendingRanks.get(a.postId)===request;
+    if(!user||!active())return;
+    const candidates=jevCandidates(a);
+    if(!candidates.length)return;
+    if(choice===a)msg.textContent="おすすめを確認中…";
     const token=await user.getIdToken();
     if(!active())return;
     if(controller.signal.aborted)throw Error();
@@ -1144,7 +1144,6 @@ async function rankPublic(a){
     }).sort((x,y)=>y.score-x.score);
     a.jev=picks;
     if(choice===a){
-      msg.textContent="JEV判定済み";
       el("preview").replaceChildren(articleCard(a,true));
     }
     if(doc&&!doc.clip&&doc.postId===a.postId&&doc.body===a.body&&field.value===a.body){
@@ -1152,14 +1151,20 @@ async function rankPublic(a){
       if(state!=="busy")drawFocus();
     }
     const saved=later.find(r=>r.postId===a.postId&&r.body===a.body);
-    if(saved&&!saved.jev){
+    if(saved){
       saved.jev=picks;saved.changedAt=Date.now();
       if(storeList(laterKey,later))pushArticle(saved,false);
       showRecent();
     }
-  }catch(error){
-    if(choice===a&&active())msg.textContent="端末内で判定しました。JEVに接続できませんでした"+(/^\d{3}$/.test(error.message)?"（"+error.message+"）":"")+"。";
-  }finally{clearTimeout(timer);judging.delete(a)}
+  }catch{
+    // The local recommendation remains available when the service is unavailable.
+  }finally{
+    clearTimeout(timer);
+    if(pendingRanks.get(a.postId)===request){
+      pendingRanks.delete(a.postId);
+      if(choice===a)msg.textContent=a.jev?"":"端末内でのおすすめです";
+    }
+  }
 }
 function recommendation(a,stars){
   const {top,parts,promo,relevant}=inspectArticle(a);
@@ -1168,7 +1173,7 @@ function recommendation(a,stars){
   if(ranked)return ranked;
   const total=top?top.score+(parts.length>1?1:0)+(related?1:0):0;
   const score=parts.some(p=>p.specific)?total:Math.min(8,total);
-  const label=score>=9?"まず聴く":score?"要点で十分":"見送り候補";
+  const label=score>=9?"今聴く":score?"あとで聴く":"今回は見送り";
   const cue=top?.why==="数字で見る結果"&&parts.some(p=>p.contrast)?"結果と注意点":top?.why;
   const why=top?interests[top.topic][0]+" · "+cue+(related?" · よく星を付ける「"+related+"」":""):
     promo?"宣伝や強い表現が中心で、判断材料が少なめ":relevant?"関心には近いものの、具体例や検証が少なめ":"今の関心との接点が少なめ";
@@ -1263,7 +1268,7 @@ function excerptTime(parts){
 function pickBox(item,place,rec){
   const box=node("div","pick"+(rec.score>=9?" top":rec.score?"":" low"));
   if(rec.jev){
-    box.append(node("span","jevBadge","JEV"),node("strong","",rec.label));
+    box.append(node("strong","",rec.label));
     if(rec.parts.length)box.append(document.createTextNode("全文 約"+describe(item).minutes+"分 → "+excerptTime(rec.parts)));
     box.append(node("div","reason",rec.why));
   }else box.append(node("strong","",rec.label),document.createTextNode(rec.why));
@@ -1274,7 +1279,7 @@ function pickBox(item,place,rec){
   if(place!=="history"){
     const details=node("details");
     details.onclick=e=>e.stopPropagation();
-    details.append(node("summary","",(rec.jev?"聴きどころを選ぶ":"選んだ箇所を見る")+"（"+rec.parts.length+"）"));
+    details.append(node("summary","","聴きどころを選ぶ（"+rec.parts.length+"）"));
     for(const part of rec.parts){
       const button=node("button","part");
       const pos=part.percent===0?"冒頭":part.percent+"%付近";
@@ -1362,11 +1367,12 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
   if(!past)story.innerHTML='<svg class="art" viewBox="0 0 120 120" aria-hidden="true"><use href="#ll-'+d.art+'"/></svg>';
   story.prepend(node("h3","",d.title));
   card.append(head,story);
+  if(preview)card.append(pickBox(item,"share",rec));
   if(!past&&d.summary){
     const focus=(rec.jev?rec.parts.find(p=>p.reason==="limit"):null)?.text||rec.parts[0]?.text;
     card.append(node("p","summary",focus&&focus.length<=110&&!focus.startsWith(d.title)?focus:d.summary));
   }
-  if(!past||rec.score)card.append(pickBox(item,preview?"share":past?"history":"later",rec));
+  if(!preview&&(!past||rec.score))card.append(pickBox(item,past?"history":"later",rec));
   const foot=node("div","foot"),tags=node("div","tags");
   addTags(tags,d.tags);foot.append(tags);card.append(foot);
   if(preview)return card;
@@ -1464,15 +1470,14 @@ function composer(open){
 function previewArticle(a,fresh=false){
   const prior=later.find(r=>same(r,a));
   const played=recent.find(r=>same(r,a));
-  choice={...a,starred:prior?.starred??played?.starred??false,savedAt:prior?.savedAt};
+  choice=fresh?{...a,starred:prior?.starred??played?.starred??false,savedAt:prior?.savedAt}:a;
   el("entry").hidden=true;
   settings(false);
   el("choice").hidden=el("new").hidden=false;
   el("new").textContent="ホームに戻る";
-  if(fresh||publicPreviews.has(a))publicPreviews.add(choice);
-  if(prior?.body===a.body&&prior.jev)choice.jev=prior.jev;
+  el("rankStatus").textContent="";
   el("preview").replaceChildren(articleCard(choice,true));
-  rankPublic(choice);
+  if(fresh)rankPublic(choice);
   el("saveLater").textContent=prior?"保存済みのリストを見る":"「あとで聴く」に保存";
   el("listenNow").textContent="▶ 全文を今すぐ聴く・約"+describe(choice).minutes+"分";
   notice("");window.scrollTo(0,0);
@@ -1493,6 +1498,7 @@ function listen(item,from){
 }
 el("saveLater").onclick=()=>{if(choice)saveItem(choice)};
 el("listenNow").onclick=()=>{if(choice)listen(choice,"share")};
+el("skipShare").onclick=()=>el("new").click();
 el("saveInput").onclick=()=>{
   const body=input.value.trim();
   if(body&&state==="ready")saveItem({body,origin:"直接入力"});
@@ -1716,7 +1722,6 @@ function watch(user){
   stopWatching();
   const token=generation;
   syncAccount(user);
-  if(choice)rankPublic(choice);
   const {db,fire}=client;
   const ref=db.collection(fire,"users",user.uid,"articles");
   let first=true;
@@ -1797,9 +1802,10 @@ el("syncOut").onclick=async()=>{
   syncAccount(null);el("syncEmail").value="";
   syncStatus("off","同期を停止しました。");
 };
+let authReady;
 try{
   const key=localStorage.getItem(syncKey);
-  if(key)connect(key,false);
+  if(key)authReady=connect(key,false);
 }catch{}
 if(location.hash==="#sync")settings(true);
 
