@@ -472,7 +472,8 @@ el('pending').onclick=()=>{
 };
 input.oninput=()=>{el("open").disabled=!input.value.trim()||state!=="ready"};
 el("open").onclick=()=>openArticle(input.value);
-el("new").onclick=()=>{
+el("new").onclick=async()=>{
+  if(state==="playing" || state==="paused")await send("stop");
   if(state!=="ready")return;
   doc=null;field.value="";input.value="";input.oninput();
   el("reader").hidden=el("new").hidden=true;el("entry").hidden=false;
@@ -520,9 +521,10 @@ el("swap").onclick=()=>{
 function update(next,message) {
   state=next;
   input.disabled=next!=="ready";input.oninput();
-  el("pending").disabled=el("new").disabled=el("swap").disabled=next!=="ready";
+  el("pending").disabled=el("swap").disabled=next!=="ready";
   const active=next==="playing"||next==="paused";
   const busy=next==="busy";
+  el("new").hidden=busy||el("reader").hidden;
   play.textContent=next==="playing"?"一時停止":next==="paused"?"▶ 再開":"▶ 再生";
   play.disabled=busy||!field.value.trim()||original||!!doc?.needsTranslation;
   el("reader").classList.toggle("translating",!!doc?.needsTranslation);
