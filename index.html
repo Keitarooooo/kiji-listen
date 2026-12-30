@@ -558,8 +558,15 @@ field.oninput=event=>{
 };
 let speaker;
 async function loadChibi() {
+  // Shared text can arrive before the embedded voice data at the end of this page.
+  if (document.readyState === "loading") {
+    el("status").textContent="音声データを読み込み中… このままお待ちください。";
+    await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, {once:true}));
+  }
   const bytes = key => {
-    const binary = atob(el("asset-"+key).textContent);
+    const encoded = el("asset-"+key)?.textContent;
+    if (!encoded) throw Error("音声データが不足しています。ページを再読み込みして、もう一度記事を共有してください。");
+    const binary = atob(encoded);
     const data = new Uint8Array(binary.length);
     for (let i=0; i<binary.length; i++) data[i]=binary.charCodeAt(i);
     return data;
