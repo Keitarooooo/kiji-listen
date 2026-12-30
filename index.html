@@ -1465,10 +1465,16 @@ const browserAudio=(()=>{
  const priorFor=body=>recent.find(item=>item.body===body.trim());
  const savedFor=body=>priorFor(body)?.saved||0;
  let current=null,key="",url="";
+ function playbackSession(active){
+   try{
+     if(navigator.audioSession)navigator.audioSession.type=active?"playback":"auto";
+   }catch{} // Audio Session is optional.
+ }
  function clear(){
    if(current){
      current.cancelled=true;
      current.worker?.terminate();
+     playbackSession(false);
      current=null;
    }
    audio.onloadedmetadata=audio.onerror=audio.onended=null;
@@ -1509,11 +1515,15 @@ const browserAudio=(()=>{
    }
  }
  window.addEventListener("pagehide",remember);
- document.addEventListener("visibilitychange",()=>{if(document.hidden&&state==="playing")remember()});
+ document.addEventListener("visibilitychange",()=>{
+   if(document.hidden && state==="playing")remember();
+   else if(current)consolidate(current);
+ });
  audio.ontimeupdate=()=>{
    if(!current||current.target!==null)return;
    progress(...timeline(current));
    if(state==="playing" && Date.now()-lastSave>=3000)remember(false);
+   consolidate(current);
  };
  // A single audio element plays successive WAVs. Join all available passages at
  // each boundary so the rest can play as one track once synthesis catches up.
@@ -1529,20 +1539,35 @@ const browserAudio=(()=>{
    if(job.target!==null){
      el("status").textContent=job.started?"続きを準備中…":"音声を準備中…";
    }else if(state==="playing"){
-     el("status").textContent=job.making?"再生中 · 先読み中":"再生中";
+     if(job.end===job.parts.length && job.playingURL===url){
+       el("status").textContent="再生中 · ロック準備完了";
+     }else{
+       el("status").textContent="ロック準備中 "+Math.min(job.cursor,job.parts.length)+" / "+job.parts.length;
+     }
    }
+ }
+ // The active WAV may end early even though all later passages are ready.
+ // Replace it in the foreground, before a locked device needs an ended callback.
+ function consolidate(job){
+   if(job!==current||job.end===job.parts.length||job.making||job.target!==null||
+      job.playingURL!==url||document.hidden||scrubbing||!job.wantsPlay||audio.paused||audio.ended)return;
+   for(let i=job.end;i<job.parts.length;i++)if(!job.blobs[i])return;
+   const elapsed=job.offset+audio.currentTime;
+   remember();
+   queueAt(job,elapsed);
  }
  async function start(job){
    const source=url;
+   playbackSession(true);
    audio.playbackRate=Number(rate.value);
    try{
      await audio.play();
      if(job!==current||url!==source||!job.wantsPlay)return;
-     job.started=true;
-     update("playing","再生中");status(job);remember();
+     job.started=true;job.playingURL=source;
+     update("playing","再生中");status(job);remember();consolidate(job);
    }catch{
      if(job!==current||url!==source||!job.wantsPlay)return;
-     job.wantsPlay=false;
+     job.wantsPlay=false;playbackSession(false);
      update("paused","再生ボタンを押してください");play.textContent="▶ 再生";
    }
  }
@@ -1617,6 +1642,7 @@ const browserAudio=(()=>{
      job.seconds+=(pcm.length-(samples[index]||0))/24000;
      samples[index]=pcm.length;
      job.pump();
+     consolidate(job);
    };
    job.pump=()=>{
      if(job!==current)return;
@@ -1652,7 +1678,7 @@ const browserAudio=(()=>{
      case "play":playArticle(body);break;
      case "time":return current?timeline(current):null;
      case "pause":
-       current.wantsPlay=false;audio.pause();remember();update("paused","一時停止中");break;
+       current.wantsPlay=false;audio.pause();playbackSession(false);remember();update("paused","一時停止中");break;
      case "resume":
        current.wantsPlay=true;
        if(current.target===null)await start(current);
