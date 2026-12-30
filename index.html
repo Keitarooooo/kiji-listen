@@ -168,6 +168,23 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 .tags span{border-radius:30px;padding:4px 10px;font-weight:600;font-size:11.5px;line-height:1.4;background:#f0f1f2}
 #recentList .listen{margin-left:auto;color:white;background:var(--primary);padding:0 15px;font-weight:700}
 #recentList article{cursor:pointer;margin-top:10px}
+.pick{background:#edf8fb;color:var(--action);padding:11px 12px;border-radius:12px;margin:10px 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.pick strong{color:#00678c;font-size:13px;margin-right:8px}
+.pick.top{background:#e5f6ef;color:#20584b}
+.pick.top strong{color:#136454}
+.pick.low{background:#f3f4f4;color:#536168}
+.pick.low strong{color:#465660}
+.pick .short,#choice .pick button:not(.star){display:flex;align-items:center;justify-content:center;gap:6px;width:100%;font-size:13px;padding:6px 10px;background:white;border:1px solid #a5cfdf;color:#00648e;margin-top:8px;min-height:44px}
+.pick .short:disabled{opacity:.55}
+.pick summary{font-weight:600;cursor:pointer;padding:7px 0}
+.pick details{margin-top:4px}
+.pick .part{display:block;text-align:left;width:100%;padding:9px 0;border:0;border-top:1px solid #b8d6da;border-radius:0;background:none;color:var(--ink);font-size:13px;font-weight:400;line-height:1.7;overflow-wrap:anywhere}
+.pick .part b{color:#00648e;display:block;font-size:12px}
+#focusTools:empty{display:none}
+#reader:has(#focusTools .pick) #body{height:clamp(120px,23vh,235px)}
+#reader:has(.clipMode) #body{background:#f8fcfd}
+#sortOrder{max-width:135px}
+
 #listTools{margin:6px 1px -4px}
 #resultCount{font-variant-numeric:tabular-nums}
 #sortOrder{appearance:none;color:var(--action);border:0;background:transparent;padding:0 22px 0 8px;text-align:right;font-size:13px}
@@ -390,7 +407,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <div class="row" id="listTools">
 <small id="resultCount" role="status"></small>
 <label><select id="sortOrder" aria-label="並べ替え">
-<option value="new">新しい順</option><option value="old">古い順</option><option value="stars">重要な順</option>
+<option value="recommended">おすすめ順</option><option value="new">新しい順</option><option value="old">古い順</option><option value="stars">重要な順</option>
 </select></label></div>
 <div id="recentList" aria-live="polite"></div>
 <dialog id="deleteDialog" aria-labelledby="removeHeading" aria-describedby="removeTitle removeNote">
@@ -416,6 +433,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <section id="reader" class="paper" hidden>
 <div class="story"><div><h2 id="title"></h2><div class="tags" id="readerTags"></div></div>
 <svg class="art" viewBox="0 0 120 120" aria-hidden="true"><use id="readerArt" href="#ll-note"/></svg></div>
+<div id="focusTools"></div>
 <p id="hint"></p>
 <button class="primary" id="translate" hidden>日本語に翻訳して聴く</button>
 <button id="cancelTranslation" hidden>翻訳を中止</button>
@@ -619,7 +637,7 @@ async function translateArticle(){
     }
     if(result===raw || !/[ぁ-んァ-ヶ一-龠]/.test(result))throw Error("日本語訳を確認できません");
     doc={...doc,language:lang,original:raw,originalTitle:doc.title,needsTranslation:false,body:result,
-      saved:await post({action:"saved",body:result}),hint:""};
+      saved:doc.clip?0:await post({action:"saved",body:result}),hint:""};
     ok=true;
   }catch(_){
     el("hint").textContent=signal.aborted?"翻訳を中止しました。":"翻訳できませんでした。通信環境や空き容量を確認してください。";
@@ -651,7 +669,8 @@ input.oninput=()=>{el("open").disabled=!input.value.trim()||state!=="ready"};
 el("open").onclick=()=>openArticle(input.value);
 el("new").onclick=async()=>{
   if(translationJob){translationJob.abort("back");return}
-  const toHistory=doc?.fromRecent;
+  const returnShare=doc?.clip?.place==="share"?doc.clip.item:null;
+  const toHistory=doc?.fromRecent||doc?.clip?.place==="history";
   const toLater=doc?.fromLater;
   choice=null;el("choice").hidden=true;
   if(state==="busy"){
@@ -663,10 +682,11 @@ el("new").onclick=async()=>{
   el("reader").hidden=el("new").hidden=true;el("entry").hidden=false;
   composer(!recent.length&&!later.length);
   showRecent();notice("");
+  if(returnShare){previewArticle(returnShare);return}
   if((toHistory||toLater) && !el("library").hidden)el("library").scrollIntoView({block:"start"});
   else window.scrollTo(0,0);
 };
-async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay}={}){
+async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay,clip}={}){
   if(state!=="ready" || !text.trim()) return;
   settings(false);
   el('entry').hidden=false;el('reader').hidden=el('new').hidden=true;
@@ -679,6 +699,7 @@ async function openArticle(text,{lang="",origin="直接入力",headline,starred,
     doc.headline=headline;
     doc.postId=postId;
     doc.fromLater=fromLater;
+    if(clip){doc.clip=clip;doc.saved=0}
     if(!fromLater)doc.openedAt=Date.now();
     const prior=recent.find(a=>same(a,doc));
     doc.starred=starred??prior?.starred;
@@ -695,7 +716,7 @@ async function openArticle(text,{lang="",origin="直接入力",headline,starred,
   }
 }
 function render(){
-  el("new").textContent=doc.fromRecent?"履歴に戻る":doc.fromLater?"リストに戻る":"ホームに戻る";
+  el("new").textContent=doc.clip?.place==="share"?"共有画面に戻る":doc.fromRecent||doc.clip?.place==="history"?"履歴に戻る":doc.fromLater?"リストに戻る":"ホームに戻る";
   paintReader();
   el('entry').hidden=true;el('reader').hidden=el('new').hidden=false;
   const lang=doc.language==="en"?"英語":"中国語";
@@ -707,6 +728,7 @@ function render(){
   field.value=original?doc.original:doc.body;
   field.disabled=false;
   field.oninput();
+  drawFocus();
   const saved=original?0:doc.saved;
   if(saved>0 && !doc.needsTranslation && !original) update("ready",clock(saved)+" から再生できます");
   window.scrollTo(0,0);
@@ -724,7 +746,8 @@ function update(next,message) {
   play.textContent=next==="playing"?"一時停止":next==="paused"?"▶ 再開":"▶ 再生";
   play.disabled=busy||!field.value.trim()||original||!!doc?.needsTranslation;
   el("reader").classList.toggle("translating",!!doc?.needsTranslation);
-  field.readOnly=busy||active||original;
+  field.readOnly=busy||active||original||!!doc?.clip;
+  for(const button of el("focusTools").querySelectorAll("button"))button.disabled=busy;
   el("selectAll").disabled=busy||active||!field.value.trim();
   rate.disabled=busy;
   el("translate").disabled=busy||active;
@@ -745,6 +768,7 @@ field.oninput=event=>{
     el("hint").textContent="";
     el("source").textContent=doc.needsTranslation?(doc.language==="en"?"英語の原文":"中国語の原文"):doc.original?"日本語訳":"";
     el("translate").textContent="日本語に翻訳して聴く";
+    drawFocus();
   }
   el("swap").hidden=!doc?.original;
   el("translate").hidden=!doc?.needsTranslation||original;
@@ -927,6 +951,115 @@ const recentKey="kiji-listen-recent",laterKey="kiji-listen-later";
 const pageSize=5;
 let recent=[],later=[],view="later",filterTag="",limit=pageSize,choice=null;
 const infoCache=new WeakMap();
+
+// Topic relevance and supporting evidence are separate. A title, a star or
+// a large number on its own is not a reason to recommend an article.
+const interests=[
+  ["顧客の本音を聞く",/ヒアリング|インタビュー|顧客の声|顧客理解|利用者の声|聞き取り|SPIN話法|質問した|見せてください|customer discovery|interview|访谈|訪談|用户调研/i],
+  ["顧客体験の改善",/顧客の(課題|不満|要望|質問|離脱|行動|意見)|顧客対応|顧客体験|解約|問い合わせ|リピート|購買|音声分析|来店|離脱|顧客満足|顧客維持|\b(?:voc|crm|churn|retention|customers?|call cent(?:er|re))\b|顾客|客户|客戶|流失|客服|复购|回購/i],
+  ["商談の進め方",/商談|失注|受注|成約|提案先|決裁|稟議|営業|見込み客|営業先|prospect|sales|conversion|sales pitch|销售|商谈|成交|銷售/i],
+  ["共通化と個別対応の線引き",/共通化|標準化|横展開|共通の|個別対応|共通基盤|パッケージ化|再利用|standardiz|customi[sz]|可复用|標準化|标准化/i],
+  ["事業化の判断",/事業|新規事業|初期顧客|課金|有料化|単価|利益率|採算|撤退|事業化|価格設定|収益|市場検証|paid|pricing|margin|startup|revenue|pricing|付费|收费|盈利|商业模式/i],
+  ["試作と検証",/個人開発|ひとりで|一人で|試作|プロトタイプ|ユーザーテスト|仮説検証|PoC|MVP|アプリ開発|solo|prototype|pilot|usability test|试点|原型|独立开发/i],
+  ["AIの業務活用",/生成AI|人工知能|自動化|自動返信|エージェント|業務改善|システム導入|プロンプト|ワークフロー|議事録|chatgpt|claude|codex|gemini|gpt-|(?:^|[^a-z])(?:ai|llm|rag|agent|automation|workflows?)(?![a-z])|自动化|智能体|人工智能|人工智慧/i],
+  ["データで判断する",/データ分析|効果測定|因果|相関|対照群|比較検証|A\/Bテスト|実証実験|統計|検証結果|control group|causal|experiment|analytics|对照组|数据分析/i],
+  ["任せ方と意思決定",/権限|意思決定|責任者|判断基準|マネジメント|リーダー|人材育成|委任|チーム運営|組織|分担|任せ|delegat|leadership|decision making|决策|管理层|組織|团队/i]
+];
+const insightCache=new WeakMap();
+function inspectArticle(item){
+  const cached=insightCache.get(item);
+  if(cached?.body===item.body)return cached;
+  const body=item.body,rows=[],seen=new Set();
+  // Exact UTF-16 ranges for the reader, including text near the end of a long article.
+  for(const m of body.matchAll(/[^。！？!?\n]+(?:[。！？!?]+[」』”）)]*)?|[^\n]/gu)){
+    let from=m.index;
+    for(const phrase of m[0].split(/(?<=\.)\s+(?=[A-Z0-9])/)){
+      let rest=phrase.trim(),at=body.indexOf(rest,from);
+      from=at+rest.length;
+      while(rest){
+        let end=rest.length;
+        if(end>250){
+          const cut=rest.slice(0,240).search(/[、，,；;:\s][^、，,；;:\s]*$/);
+          end=cut>100?cut+1:230;
+          if(/[\uD800-\uDBFF]/.test(rest[end-1]))end--;
+        }
+        const text=rest.slice(0,end).trimEnd();
+        const norm=text.normalize("NFKC").toLowerCase();
+        const topicsHere=interests.map(([,re],j)=>re.test(norm)?j:-1).filter(j=>j>=0);
+        const promo=/プロフィール|リポスト|フォロー|拡散希望|チャンネル登録|メルマガ|無料配布|続きを読む|有料部分|詳しくはこちら|期間限定|subscribe|sign up now|follow me|关注我|点击链接|转发|立即注册/i.test(norm);
+        const hype=/知らないと損|全員必見|今すぐ|革命的|最強|爆速|絶対に|人生が変|神ツール|衝撃|誰でも稼|保存版|これだけで|game.changer|mind.blown|震撼|必看/i.test(norm);
+        const contrast=/一方|ただし|逆に|対象外|が原因|理由は|失敗|制約|例外|限界|前提|課題は|ボトルネック|問題は|に限|を除|ではなく|なぜなら|しないと|なかった|しかし|見送|できない|課金|注意点|because|except|unless|however|instead|failed|only if|but |限制|原因|但是|除外|失败|不过|不過/i.test(norm);
+        const action=/聞く|聞いた|尋ね|見せて|質問|比べ|比較|検証|試し|試した|分け|絞っ|変え|変更|導入|分析した|導き|見直|置き換|分類|決め|手順|使い方|運用|計測|抽出|記録|実装|移行|連携|改善|削減|減ら|担当|確認|任せ|作成した|設定|tested|asked|built|tried|replaced|compare|changed|cut |switched|measured|試行|试行|采用|我们把|改为|改成|調整|核對|验证/i.test(norm);
+        const metric=/\d+(?:[.,]\d+)?\s*(?:[%人件社店舗日秒分回万倍割年月円]|users?|customers?|hours?|minutes?|sales|trials?|paid|分钟|个)|半減|倍増|下降|缩短|降到|減少|二割/i.test(norm);
+        const outcome=/結果|効果|短縮|改善|増え|減っ|下が|上が|削減|半減|変わっ|判明|転記|差が|向上|失敗|に対し|から.{1,28}(?:に|へ)|compared|result|reduc|increas|decreas|from .{1,35} to |paid|提升|从.{1,18}到|降低|降到|缩短|縮短/i.test(norm);
+        const concrete=action||contrast||outcome;
+        const useful=!promo&&!seen.has(norm)&&text.length>=7&&!/^https?:\/\/\S+$/.test(text);
+        const proof=(action?2:0)+(contrast?3:0)+(outcome?2:0)+(metric&&concrete?2:0)-(hype?3:0);
+        rows.push({at,end:at+text.length,text,topicsHere,proof,contrast,action,outcome,metric,useful,promo,hype});
+        seen.add(norm);
+        const tail=rest.slice(end).trimStart();
+        at+=rest.length-tail.length;rest=tail;
+      }
+    }
+  }
+  const candidates=[];
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i];
+    if(!r.useful||r.proof<2)continue;
+    const prev=rows[i-1],next=rows[i+1];
+    const context=prev?.useful&&r.end-prev.at<230?prev:null;
+    const topic=r.topicsHere[0]??context?.topicsHere[0];
+    if(topic==null)continue;
+    let start=r.at,end=r.end;
+    if(context&&(!r.topicsHere.length||/^(この|その|そこで|一方|ただし|結果|だが|これ|そのため|they |those |it |this |我们|这)/i.test(r.text)||context.action&&r.outcome))start=context.at;
+    if(next?.useful&&next.end-start<=245&&(next.contrast||next.outcome||next.action&&(r.action||r.outcome)))end=next.end;
+    const score=r.proof+(topic<6?4:3)+(r.topicsHere.length>1?1:0)+(end>r.end?1:0);
+    const why=r.contrast?"条件・注意点":r.outcome&&r.metric?"数字で見る結果":r.action?"実践例":r.outcome?"結果":"判断材料";
+    const specific=!r.hype && ((r.metric&&(r.outcome||r.contrast)) ||
+      (r.action && /対象外|除外|断念|制約|例外|失敗|見送|検証した|に絞った|限界|except|failed|限制|例外/.test(r.text)) ||
+      (topic===0 && /[「『“?？]/.test(r.text)) || (r.action&&end>r.end&&next?.metric&&next.outcome));
+    candidates.push({start,end,score,topic,why,specific,contrast:r.contrast||!!(end>r.end&&next?.contrast)});
+  }
+  candidates.sort((a,b)=>b.score-a.score||a.start-b.start);
+  const selected=[];
+  let length=0;
+  const budget=/[ぁ-ん一-龥]/.test(body)?390:740;
+  for(const part of candidates){
+    if(selected.some(x=>x.start<part.end&&part.start<x.end))continue;
+    if(length+part.end-part.start>budget)continue;
+    selected.push({...part,text:body.slice(part.start,part.end),percent:Math.floor(100*part.start/body.length)});
+    length+=part.end-part.start;
+    if(selected.length===3)break;
+  }
+  const top=selected[0];
+  const promo=rows.some(r=>r.promo||r.hype);
+  const relevant=rows.some(r=>r.topicsHere.length);
+  const result={body,top,promo,relevant,parts:selected.sort((a,b)=>a.start-b.start)};
+  insightCache.set(item,result);
+  return result;
+}
+function interestsFromStars(){
+  const counts=new Map(),used=new Set();
+  for(const a of [...later,...recent]){
+    const id=a.postId||a.original||a.body;
+    if(!a.starred||used.has(id))continue;
+    used.add(id);
+    for(const tag of describe(a).tags)if(tag!=="記事")counts.set(tag,(counts.get(tag)||0)+1);
+  }
+  return counts;
+}
+function recommendation(a,stars){
+  const {top,parts,promo,relevant}=inspectArticle(a);
+  const related=describe(a).tags.find(t=>(stars.get(t)||0)-(a.starred?1:0)>=2);
+  const total=top?top.score+(parts.length>1?1:0)+(related?1:0):0;
+  const score=parts.some(p=>p.specific)?total:Math.min(8,total);
+  const label=score>=9?"まず聴く":score?"要点で十分":"見送り候補";
+  const cue=top?.why==="数字で見る結果"&&parts.some(p=>p.contrast)?"結果と注意点":top?.why;
+  const why=top?interests[top.topic][0]+" · "+cue+(related?" · よく星を付ける「"+related+"」":""):
+    promo?"宣伝や強い表現が中心で、判断材料が少なめ":relevant?"関心には近いものの、具体例や検証が少なめ":"今の関心との接点が少なめ";
+  return {score,label,why,parts};
+}
+
 function describe(item){
   if(infoCache.has(item))return infoCache.get(item);
   const title=typeof item.headline==="string"?item.headline.trim():"";
@@ -960,7 +1093,7 @@ function describe(item){
   const headingText=title||clip(lead,/[ぁ-ん一-龥]/.test(lead)?35:60).replace(/\s+\w+…$/,"…");
   const best=[];
   for(const row of candidates.sort((a,b)=>b.score-a.score)){
-    if(row.line===headingText || (!title && row.line===lead) || best.some(b=>b.line===row.line))continue;
+    if(row.line===headingText || (!title && row.line===lead) || /フォローして|チャンネル登録|お読みいただき|subscribe now/i.test(row.line) || best.some(b=>b.line===row.line))continue;
     if(row.score<0 && best.length)continue;
     best.push(row);
     if(best.length===2)break;
@@ -1007,7 +1140,83 @@ function paintReader(){
   addTags(el("readerTags"),d.tags);
   el("readerArt").setAttribute("href","#ll-"+d.art);
 }
-function articleCard(item,preview=false){
+function excerptTime(parts){
+  const text=parts.map(p=>p.text).join(" ");
+  const sec=Math.max(1,Math.round(60*((text.match(/[a-z]+/gi)||[]).length/155+text.replace(/[a-z\s]+/gi,"").length/335)));
+  return "約"+(sec>=60?Math.floor(sec/60)+"分":"")+(sec%60?sec%60+"秒":"");
+}
+function pickBox(item,place,rec){
+  const box=node("div","pick"+(rec.score>=9?" top":rec.score?"":" low"));
+  box.append(node("strong","",rec.label),document.createTextNode(rec.why));
+  if(!rec.parts.length)return box;
+  const play=node("button","short","▶ 要点だけ聴く・"+excerptTime(rec.parts));
+  play.onclick=e=>{e.stopPropagation();hearParts(item,place,rec.parts)};
+  box.append(play);
+  if(place!=="history"){
+    const details=node("details");
+    details.onclick=e=>e.stopPropagation();
+    details.append(node("summary","","選んだ箇所を見る（"+rec.parts.length+"）"));
+    for(const part of rec.parts){
+      const button=node("button","part");
+      const pos=part.percent===0?"冒頭":part.percent+"%付近";
+      button.append(node("b","","▶ "+pos+" · "+part.why+" · "+excerptTime([part])),document.createTextNode(part.text));
+      button.onclick=e=>{e.stopPropagation();hearParts(item,place,[part])};
+      details.append(button);
+    }
+    box.append(details);
+  }
+  return box;
+}
+async function hearParts(item,place,parts){
+  if(state==="busy")return;
+  if(state==="playing"||state==="paused")await send("stop");
+  if(state!=="ready")return;
+  const clip={item,place,parts};
+  choice=null;el("choice").hidden=true;
+  const text=parts.map(p=>p.text).join("\n\n");
+  await openArticle(text,{lang:item.lang,origin:item.origin,headline:item.headline||describe(item).title,
+    fromLater:place==="later"||item.fromLater,clip,autoplay:true});
+}
+async function returnToFull(clip){
+  if(state==="busy")return;
+  if(state==="playing"||state==="paused")await send("stop");
+  if(state!=="ready")return;
+  const a=clip.item;
+  if(a.original||a.fromRecent||clip.place==="history"){
+    doc={...a,fromRecent:a.fromRecent||clip.place==="history",saved:await post({action:"saved",body:a.body})};
+    original=false;render();
+  }else await openArticle(a.body,{...a,fromLater:clip.place==="later"||a.fromLater});
+  if(doc&&!doc.needsTranslation&&!original)markPassage(clip.parts[0]);
+}
+function markPassage(part){
+  if(field.value.slice(part.start,part.end)!==part.text)return;
+  field.readOnly=true;
+  field.focus({preventScroll:true});
+  field.setSelectionRange(part.start,part.end);
+  field.scrollTop=Math.max(0,field.scrollHeight*part.start/field.value.length-28);
+  field.readOnly=state!=="ready";
+}
+function drawFocus(){
+  const pane=el("focusTools");
+  pane.replaceChildren();
+  if(original||!doc)return;
+  if(doc.clip){
+    const {parts}=doc.clip;
+    const box=node("div","pick clipMode");
+    const pos=parts.map(p=>p.percent===0?"冒頭":p.percent+"%").join("・");
+    box.append(node("strong","","要点のみ"),document.createTextNode("本文の"+pos+(pos.endsWith("冒頭")?"":"付近")));
+    const a=doc.clip.item;
+    const needsTranslation=!a.original&&sourceLanguage(a.body,a.lang);
+    const full=node("button","short",needsTranslation?"全文を日本語で聴く":"全文を開く");
+    full.onclick=()=>returnToFull(doc.clip);
+    box.append(full);
+    pane.append(box);
+  }else if(!doc.needsTranslation&&field.value.trim()){
+    const item=field.value===doc.body?doc:{...doc,body:field.value};
+    pane.append(pickBox(item,"reader",recommendation(item,interestsFromStars())));
+  }
+}
+function articleCard(item,preview=false,rec=recommendation(item,interestsFromStars())){
   const d=describe(item),past=!preview&&view==="history";
   const card=node("article","paper"),head=node("div","byline"),star=node("button","star");
   const stamp=past?dateLabel(item.playedAt,true):item.savedAt?dateLabel(item.savedAt)+" 保存":"";
@@ -1034,7 +1243,11 @@ function articleCard(item,preview=false){
   if(!past)story.innerHTML='<svg class="art" viewBox="0 0 120 120" aria-hidden="true"><use href="#ll-'+d.art+'"/></svg>';
   story.prepend(node("h3","",d.title));
   card.append(head,story);
-  if(!past&&d.summary)card.append(node("p","summary",d.summary));
+  if(!past&&d.summary){
+    const focus=rec.parts[0]?.text;
+    card.append(node("p","summary",focus&&focus.length<=110&&!focus.startsWith(d.title)?focus:d.summary));
+  }
+  if(!past||rec.score)card.append(pickBox(item,preview?"share":past?"history":"later",rec));
   const foot=node("div","foot"),tags=node("div","tags");
   addTags(tags,d.tags);foot.append(tags);card.append(foot);
   if(preview)return card;
@@ -1048,7 +1261,7 @@ function articleCard(item,preview=false){
     el("deleteDialog").showModal();
   };
   head.append(trash);
-  const label=past?(item.saved>=1?clock(item.saved)+" から":"最初から"):"約"+d.minutes+"分";
+  const label=past?(item.saved>=1?clock(item.saved)+" から":"最初から"):"全文 約"+d.minutes+"分";
   const playButton=node("button","listen",label);
   playButton.setAttribute("aria-label",d.title+"を聴く "+label);
   playButton.insertAdjacentHTML("afterbegin",ico("go",15));
@@ -1097,8 +1310,14 @@ function showRecent(){
   }
   const filtered=rows.filter(a=>!filterTag||(filterTag==="重要"?a.starred:describe(a).tags.includes(filterTag)));
   const order=el("sortOrder").value;
+  const stars=interestsFromStars(),scores=new Map();
+  const rec=a=>{
+    if(!scores.has(a))scores.set(a,recommendation(a,stars));
+    return scores.get(a);
+  };
   const stamp=a=>(past?a.playedAt:a.savedAt)||0;
   filtered.sort((a,b)=>{
+    if(order==="recommended"&&rec(a).score!==rec(b).score)return rec(b).score-rec(a).score;
     if(order==="stars" && !!a.starred!==!!b.starred)return a.starred?-1:1;
     if(!stamp(a)||!stamp(b))return stamp(b)-stamp(a);
     return order==="old"?stamp(a)-stamp(b):stamp(b)-stamp(a);
@@ -1106,13 +1325,14 @@ function showRecent(){
   const n=filtered.length,visible=filtered.slice(0,limit);
   el("listTools").hidden=!(past?recent:later).length;
   el("resultCount").textContent=n>limit?n+"件中 "+visible.length+"件を表示":n+"件";
-  list.replaceChildren(...visible.map(a=>articleCard(a)));
+  list.replaceChildren(...visible.map(a=>articleCard(a,false,rec(a))));
   if(!n)list.append(node("p","empty",(q||filterTag)?"該当する記事がありません":past?"再生履歴はまだありません":"あとで聴く記事はありません"));
   el("more").hidden=n<=pageSize;
   el("more").dataset.fold=String(n<=limit);
   el("more").textContent=n<=limit?"折りたたむ ⌃":"次の"+Math.min(pageSize,n-limit)+"件を表示 ⌄";
 }
 function switchTab(name){
+  if(view!==name)el("sortOrder").value=name==="later"?"recommended":"new";
   notice("");view=name;filterTag="";limit=pageSize;el("query").value="";
   el("searchBar").hidden=true;el("find").setAttribute("aria-expanded","false");
   showRecent();
@@ -1132,7 +1352,7 @@ function previewArticle(a){
   el("new").textContent="ホームに戻る";
   el("preview").replaceChildren(articleCard(choice,true));
   el("saveLater").textContent=prior?"保存済みのリストを見る":"「あとで聴く」に保存";
-  el("listenNow").textContent="▶ 今すぐ聴く・約"+describe(choice).minutes+"分";
+  el("listenNow").textContent="▶ 全文を今すぐ聴く・約"+describe(choice).minutes+"分";
   notice("");window.scrollTo(0,0);
 }
 function saveItem(item){
@@ -1489,7 +1709,7 @@ const browserAudio=(()=>{
  }
  let lastSave=0,lastUpload=0;
  function remember(force=true,finished=false){
-   if(!current?.started || current.target!==null || doc?.discarded)return;
+   if(!current?.started || current.target!==null || doc?.discarded || doc?.clip)return;
    lastSave=Date.now();
    const [elapsed,duration]=timeline(current);
    const saved=finished?0:elapsed;
@@ -1612,7 +1832,7 @@ const browserAudio=(()=>{
    clear();lastUpload=0;key=body.trim();
    const parts=passages(body);
    if(!parts.length){update("ready","読み上げる文字がありません。");return}
-   const prior=priorFor(body);
+   const prior=doc?.clip?null:priorFor(body);
    // Remember exact passage lengths, not the audio, to start at the saved sentence group.
    const samples=[];
    if(Array.isArray(prior?.partSamples)){
