@@ -2,7 +2,7 @@
 <html lang="ja"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; connect-src 'self' https://api.fxtwitter.com/status/; worker-src 'self'; object-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; connect-src 'self' https://api.fxtwitter.com/status/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; worker-src 'self'; object-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://www.gstatic.com/firebasejs/13.5.1/; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>記事を聴く</title>
 <script>
@@ -104,6 +104,19 @@ header:has(#new:not([hidden])){position:sticky;top:0;z-index:2;background:white}
 #add,#saveInput{background:#e2f5fc;color:#00668f;font-weight:700;padding:0 13px;min-height:36px;border-radius:24px}
 #find,#closeSearch{width:44px;font-size:20px}
 #homeActions{gap:1px}
+#syncToggle{width:40px;color:var(--action)}
+#syncToggle[data-state=ok]{color:#067860}
+#syncToggle[data-state=error],#syncStatus{color:#954317}
+#syncBox{margin-bottom:14px}
+#syncBox h2{margin:0;font-size:17px}
+#syncBox p{margin:8px 0;font-size:13px}
+#syncBox input,#syncBox textarea{display:block;box-sizing:border-box;width:100%;border:1px solid #96acb9;margin:5px 0 10px;border-radius:10px;padding:10px;font:400 16px/1.45 system-ui;background:white;color:var(--ink)}
+#syncBox label{font-size:13px;font-weight:600}
+#syncBox button{width:100%}
+#syncBox #syncClose{width:44px;font-size:22px}
+#syncStatus{margin:8px 0}
+#syncStatus:empty{display:none}
+@media(max-width:355px){#syncToggle,#find{width:34px}#add{padding-inline:8px}header{padding-inline:7px}.brand{font-size:14px}}
 header:has(#new:not([hidden])) #homeActions{display:none}
 #notice:not([hidden]),#pending:not([hidden]){margin-top:12px}
 .paper{background:white;border:1px solid #354652;border-radius:17px;margin-top:14px;padding:15px}
@@ -296,6 +309,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <path d="M20 18v13m-7-11 4 1m6-1 5-2m-15 6 4 1m6-1 4-2" stroke-width="1.5"/>
 </svg>記事を聴く</div>
 <div class="row" id="homeActions">
+<button class="link" id="syncToggle" aria-label="同期設定" aria-controls="syncBox" aria-expanded="false">
+<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18a5 5 0 0 1-1-9.9A7 7 0 0 1 18.6 10 4.1 4.1 0 0 1 19 18"/><path id="cloudMark" d="M12 20V11m-3 3 3-3 3 3"/></svg></button>
 <button class="link" id="find" aria-label="記事を検索" aria-controls="searchBar" aria-expanded="false"></button>
 <button class="link" id="add" aria-expanded="false" aria-controls="composer">＋ 追加</button>
 </div>
@@ -303,6 +318,23 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <button id="pending" hidden>共有した記事を開く</button>
 <p id="notice" role="status" hidden></p>
 <section id="entry">
+<section class="paper" id="syncBox" hidden>
+<div class="row"><h2>記事の同期</h2><button class="link" id="syncClose" aria-label="設定を閉じる">×</button></div>
+<div id="syncLogin">
+<p>保存済みの記事と今後の記事の本文・訳文、履歴、再生位置、星を自分の Firebase に保存します。</p>
+<label id="configLabel">KijiListen-Web の Config
+<textarea id="syncConfig" rows="2" placeholder="設定コードをそのまま貼り付け" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea></label>
+<label>アプリ用メールアドレス<input id="syncEmail" type="email" autocapitalize="off" autocomplete="username"></label>
+<label>アプリ用パスワード<input id="syncPassword" type="password" autocomplete="current-password"></label>
+<button class="primary" id="syncStart">ログインして同期を開始</button>
+</div>
+<div id="syncAccount" hidden>
+<p id="syncUser"></p>
+<p>ログアウト後も、このブラウザに記事が残ります。</p>
+<button id="syncOut">この画面の同期を止めてログアウト</button>
+</div>
+</section>
+<p id="syncStatus" role="status"></p>
 <div id="composer" class="paper">
 <div class="story"><div><h1>何を聴きますか？</h1><p>英語・中国語は日本語に自動翻訳</p></div>
 <svg class="art" viewBox="0 0 120 120" aria-hidden="true"><use href="#ll-note"/></svg></div>
@@ -592,6 +624,7 @@ el("new").onclick=async()=>{
 };
 async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay}={}){
   if(state!=="ready" || !text.trim()) return;
+  settings(false);
   el('entry').hidden=false;el('reader').hidden=el('new').hidden=true;
   input.value=text;input.blur();
   update("busy","");notice("本文を読み込み中…");
@@ -919,7 +952,10 @@ function articleCard(item,preview=false){
     e.stopPropagation();
     item.starred=!item.starred;
     if(preview){paintStar();return}
-    if(!storeList(past?recentKey:laterKey,past?recent:later))item.starred=!item.starred;
+    const previous=item.changedAt;
+    item.changedAt=Date.now();
+    if(storeList(past?recentKey:laterKey,past?recent:later))pushArticle(item,past);
+    else {item.starred=!item.starred;item.changedAt=previous}
     showRecent();
   };
   const story=node("div","story");
@@ -994,6 +1030,7 @@ function previewArticle(a){
   const played=recent.find(r=>same(r,a));
   choice={...a,starred:prior?.starred??played?.starred??false,savedAt:prior?.savedAt};
   el("entry").hidden=true;
+  settings(false);
   el("choice").hidden=el("new").hidden=false;
   el("new").textContent="ホームに戻る";
   el("preview").replaceChildren(articleCard(choice,true));
@@ -1003,9 +1040,10 @@ function previewArticle(a){
 }
 function saveItem(item){
   const prior=later.find(a=>same(a,item));
-  const updated=[{...prior,...item,savedAt:prior?.savedAt||Date.now()},...later.filter(a=>!same(a,item))];
+  const updated=[{...prior,...item,changedAt:Date.now(),savedAt:prior?.savedAt||Date.now()},...later.filter(a=>!same(a,item))];
   if(!storeList(laterKey,updated))return;
   later=updated;
+  pushArticle(updated[0],false);
   el("new").click();
   switchTab("later");
   notice("「あとで聴く」に保存しました");
@@ -1050,6 +1088,176 @@ window.addEventListener("storage",e=>{
   showRecent();
 });
 
+
+// Opt-in sync. The Firebase web config stays in this browser, never in a URL.
+const syncKey="kiji-listen-firebase";
+let client=null, unsubscribe=null, articles=null, generation=0;
+function syncStatus(mode,message=""){
+  el("syncToggle").dataset.state=mode;
+  el("cloudMark").setAttribute("d",mode==="ok"?"M8 16l3 3 6-7":mode==="error"?"M12 11v5m0 3v.1":"M12 20V11m-3 3 3-3 3 3");
+  el("syncStatus").textContent=message;
+}
+function settings(open){
+  el("syncBox").hidden=!open;
+  el("syncToggle").setAttribute("aria-expanded",String(open));
+  if(!open){el("syncPassword").value="";el("syncConfig").value=""}
+  if(open)window.scrollTo(0,0);
+}
+el("syncToggle").onclick=()=>settings(el("syncBox").hidden);
+el("syncClose").onclick=()=>settings(false);
+function syncAccount(user){
+  el("syncAccount").hidden=!user;
+  el("syncLogin").hidden=!!user;
+  el("syncUser").textContent=user?"同期先　"+user.email:"";
+}
+function changed(row){return row.changedAt||row.playedAt||row.savedAt||1}
+async function pushArticle(item,history){
+  const collection=articles;
+  if(!collection||!item)return;
+  const value=JSON.parse(JSON.stringify({item,history}));
+  try{
+    const identity=item.postId?"x:"+item.postId:"text:"+(item.original||item.body);
+    const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(identity));
+    const id=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+    if(collection!==articles)return;
+    await client.db.setDoc(client.db.doc(collection,id),value);
+  }catch{
+    if(collection===articles)syncStatus("error","同期できません。端末に保存しました。接続後に開き直してください。");
+  }
+}
+function mergeArticles(snapshot,first){
+  const local=[...later.map(item=>({history:false,item})),...recent.map(item=>({history:true,item}))];
+  const matched=new Set();
+  let dirty=false,unread=false;
+  for(const record of snapshot.docs){
+    const {history,item}=record.data();
+    if(typeof history!=="boolean"||typeof item?.body!=="string"||!item.body.trim()||
+      (history && !Number.isFinite(item.saved))||!Number.isFinite(changed(item)))continue;
+    const found=local.filter(x=>same(x.item,item)).sort((a,b)=>changed(b.item)-changed(a.item));
+    for(const row of found)matched.add(row);
+    const current=found[0];
+    if(current && changed(current.item)>=changed(item)){
+      if(first && changed(current.item)>changed(item))pushArticle(current.item,current.history);
+      continue;
+    }
+    later=later.filter(row=>!same(row,item));
+    recent=recent.filter(row=>!same(row,item));
+    if(history)recent.push(item);
+    else {later.push(item);unread=true}
+    dirty=true;
+  }
+  if(first){
+    const sent=[];
+    for(const row of local.sort((a,b)=>changed(b.item)-changed(a.item))){
+      if(matched.has(row)||sent.some(r=>same(r,row.item)))continue;
+      sent.push(row.item);
+      pushArticle(row.item,row.history);
+    }
+  }
+  if(!dirty)return;
+  recent.sort((a,b)=>(b.playedAt||0)-(a.playedAt||0));
+  recent=recent.slice(0,10);
+  later.sort((a,b)=>(b.savedAt||0)-(a.savedAt||0));
+  for(const [key,list] of [[recentKey,recent],[laterKey,later]]){
+    if(localStorage.getItem(key)!==JSON.stringify(list))storeList(key,list);
+  }
+  if(unread && !input.value.trim() && !el("entry").hidden && !el("query").value){
+    composer(false);
+    view="later";filterTag="";
+  }
+  showRecent();
+}
+function stopWatching(){
+  generation++;
+  unsubscribe?.();unsubscribe=null;articles=null;
+}
+function watch(user){
+  stopWatching();
+  const token=generation;
+  syncAccount(user);
+  const {db,fire}=client;
+  const ref=db.collection(fire,"users",user.uid,"articles");
+  let first=true;
+  syncStatus("wait","同期を確認中…");
+  unsubscribe=db.onSnapshot(ref,{includeMetadataChanges:true},snapshot=>{
+    if(token!==generation || snapshot.metadata.hasPendingWrites)return;
+    if(snapshot.metadata.fromCache){
+      syncStatus("wait","接続待ちです。端末内で使用できます。");return;
+    }
+    articles=ref;
+    try{
+      if(first||snapshot.docChanges().length)mergeArticles(snapshot,first);
+      first=false;
+      syncStatus("ok");
+      el("syncUser").textContent="同期中　"+user.email;
+    }catch{syncStatus("error","同期データを確認できません。端末の空き容量をご確認ください。")}
+  },error=>{
+    if(token!==generation)return;
+    articles=null;
+    syncStatus("error",error.code==="permission-denied"?"本人のログインとFirestoreのルールを確認してください。":"同期を開始できません。接続を確認して開き直してください。");
+  });
+}
+async function connect(key,manual){
+  el("syncStart").disabled=true;
+  syncStatus("wait","接続中…");
+  try{
+    if(!client||client.key!==key){
+      const base="https://www.gstatic.com/firebasejs/13.5.1/";
+      const [appSdk,authSdk,db]=await Promise.all(["app","auth","firestore"].map(name=>import(base+"firebase-"+name+".js")));
+      const app=appSdk.initializeApp({apiKey:key,projectId:"kijilisten",authDomain:"kijilisten.firebaseapp.com",appId:"1:985130728099:web:9cb07ca2221b4bb1a11d16"},"kiji");
+      const auth=authSdk.initializeAuth(app,{persistence:[authSdk.indexedDBLocalPersistence,authSdk.browserLocalPersistence]});
+      client={key,app,appSdk,authSdk,auth,db,fire:db.getFirestore(app)};
+      await auth.authStateReady();
+    }
+    const {auth,authSdk}=client;
+    if(manual){
+      const email=el("syncEmail").value.trim();
+      await authSdk.signInWithEmailAndPassword(auth,email,el("syncPassword").value);
+      localStorage.setItem(syncKey,key);
+      settings(false);
+    }
+    if(!auth.currentUser){syncStatus("error","同期設定からログインし直してください。");return}
+    client.off?.();
+    client.off=authSdk.onAuthStateChanged(auth,user=>{
+      if(user)watch(user);
+      else {stopWatching();syncAccount(null);syncStatus("off")}
+    });
+  }catch(error){
+    if(client && !client.auth.currentUser){
+      await client.appSdk.deleteApp(client.app).catch(()=>{});
+      client=null;
+    }
+    const code=String(error.code||"");
+    syncStatus("error",code.includes("api-key")?"KijiListen-Web の Config を確認してください。":
+      /credential|password|user-not-found|invalid-email/.test(code)?"アプリ用のメールアドレスとパスワードをご確認ください。":
+      "接続できません。通信と設定を確認してください。");
+  }finally{el("syncPassword").value="";el("syncStart").disabled=false}
+}
+el("syncStart").onclick=()=>{
+  const raw=el("syncConfig").value.trim();
+  const key=raw.match(/^(AIza[\w-]{35})$/)?.[1]||raw.match(/["']?apiKey["']?\s*:\s*["'](AIza[\w-]{35})["']/)?.[1];
+  if(!key || (raw.includes("projectId")&&!/["']?projectId["']?\s*:\s*["']kijilisten["']/.test(raw))){
+    syncStatus("error","KijiListen-Web の apiKey が入った Config を貼り付けてください。");return
+  }
+  if(!el("syncEmail").value.trim()||!el("syncPassword").value){
+    syncStatus("error","メールアドレスとパスワードを入力してください。");return
+  }
+  connect(key,true);
+};
+el("syncOut").onclick=async()=>{
+  stopWatching();
+  client.off?.();
+  localStorage.removeItem(syncKey);
+  await client.authSdk.signOut(client.auth);
+  syncAccount(null);el("syncEmail").value="";
+  syncStatus("off","同期を停止しました。");
+};
+try{
+  const key=localStorage.getItem(syncKey);
+  if(key)connect(key,false);
+}catch{}
+if(location.hash==="#sync")settings(true);
+
 const browserAudio=(()=>{
  const audio=new Audio();
  const savedFor=body=>recent.find(item=>item.body===body.trim())?.saved||0;
@@ -1058,32 +1266,38 @@ const browserAudio=(()=>{
    audio.pause();audio.removeAttribute("src");audio.load();
    URL.revokeObjectURL(url);chunks=[];url="";
  }
- let lastSave=0;
- function remember(){
+ let lastSave=0,lastUpload=0;
+ function remember(force=true){
    if(!url || !Number.isFinite(audio.duration))return;
    lastSave=Date.now();
    const saved=audio.ended?0:audio.currentTime;
    if(state==="playing" || audio.ended){
-     const item={body:key,saved,original:doc.original,playedAt:lastSave,origin:doc.origin,headline:doc.headline,
-       postId:doc.postId,savedAt:doc.savedAt,starred:doc.starred,duration:audio.duration,finished:audio.ended};
+     const previous=recent.find(r=>r.body===key);
+     const item={body:key,saved,original:doc.original,changedAt:lastSave,playedAt:lastSave,origin:doc.origin,headline:doc.headline,
+       postId:doc.postId,savedAt:doc.savedAt,starred:force&&lastUpload===0?doc.starred:previous?.starred??doc.starred,duration:audio.duration,finished:audio.ended};
      recent=[item,...recent.filter(row=>!same(row,item))].slice(0,10);
    }else{
      // Seeking while paused only changes the resume position.
      const prior=recent.find(row=>row.body===key);
      if(!prior || prior.saved===saved)return;
-     prior.saved=saved;
+     prior.saved=saved;prior.changedAt=lastSave;
    }
    if(!storeList(recentKey,recent))return;
+   if(force || lastSave-lastUpload>=30000){
+     lastUpload=lastSave;
+     pushArticle(recent.find(r=>r.body===key),true);
+   }
    if(state==="playing" && later.length){
      const remaining=later.filter(row=>!same(row,recent[0]));
      if(remaining.length!==later.length && storeList(laterKey,remaining))later=remaining;
    }
  }
  window.addEventListener("pagehide",remember);
+ document.addEventListener("visibilitychange",()=>{if(document.hidden&&state==="playing")remember()});
  audio.ontimeupdate=()=>{
    if(!url)return;
    progress(audio.currentTime,audio.duration);
-   if(state==="playing" && Date.now()-lastSave>=3000)remember();
+   if(state==="playing" && Date.now()-lastSave>=3000)remember(false);
  };
  audio.onended=()=>{remember();clear();update("ready","最後まで読み上げました")};
  async function start(){
@@ -1099,7 +1313,7 @@ const browserAudio=(()=>{
      case "open":
        if(/^https?:\/\/\S+$/i.test(body.trim()))throw Error();
        return {...prepare({body:body.trim(),title:title||"記事の本文"}),saved:savedFor(body)};
-     case "play": clear();key=body.trim();return "chibi";
+     case "play": clear();lastUpload=0;key=body.trim();return "chibi";
      case "pcm": chunks.push(Uint8Array.from(atob(body),c=>c.charCodeAt(0)));return true;
      case "complete":{
        const size=chunks.reduce((n,b)=>n+b.length,0);
