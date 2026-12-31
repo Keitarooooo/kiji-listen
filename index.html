@@ -148,8 +148,12 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 #amount{font-size:12px;min-width:22px;background:#e2f5fc;border-radius:15px;color:#006e98;padding:2px 6px}
 #searchBar{background:white;padding-left:10px;border:1px solid var(--line);border-radius:13px;margin-bottom:10px}
 #query{border:none;min-width:0;flex:1;font:inherit;font-size:16px;color:inherit;min-height:42px}
-#topics{display:flex;gap:0 7px;flex-wrap:wrap}
-#topics button{isolation:isolate;position:relative;background:transparent;flex:1 0 auto;min-width:calc((100% - 14px)/3);max-width:100%;padding:4px 10px;font-weight:650;white-space:normal;overflow-wrap:anywhere}
+#topics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 7px}
+#topics button{isolation:isolate;position:relative;background:transparent;min-width:0;height:44px;padding:0 5px;font-weight:650}
+#topics button span{min-width:0;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+#topics .toggleTags{color:#00678c}
+#topics .toggleTags:before{background:var(--soft);border-color:#c4e3ed}
+.tags .toggleTags{min-height:34px;border:0;color:var(--action);background:var(--soft);font-size:12px;padding:2px 10px}
 #topics button b{flex:none}
 #topics button:before{position:absolute;content:"";z-index:-1;inset:3px 0;border:1px solid #d0d7dc;background:white;border-radius:30px}
 #topics button[aria-pressed=true]{color:#00668f}
@@ -275,7 +279,8 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 .strength [aria-pressed=true]{background:white;box-shadow:0px 1px 4px #1f57621f;color:#006e99}
 #tagPanel #removeTopic,#tagError{color:#ad3239}
 #saveTopic{border:1px solid #b5d8e6;color:#005f85;background:white;min-height:38px;margin-left:auto}
-#profileStatus:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:7px;font-size:12px;color:#19634e;margin-top:9px;overflow-wrap:anywhere}
+#profileStatus:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding:10px 12px;border-radius:12px;background:#e5f6ef;color:#145643;font-size:13px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere}
+#profileStatus[data-note]{background:var(--soft);color:#164760}
 #profileStatus button{flex:none}
 @media(max-width:400px){#homeActions #add{padding:0 10px}#homeActions #syncToggle,#homeActions #find{width:35px}#openProfile{width:33px}header{padding-inline:9px}}
 @media(max-width:360px){header{gap:2px;padding-inline:7px}.brand{font-size:14px;gap:4px}.brand svg{width:28px}#homeActions #add{padding:0 7px}#homeActions #syncToggle,#homeActions #find,#openProfile{width:30px}#homeActions svg{width:19px}.profile-paper{padding-inline:13px}#profileRecs li{font-size:13px}.profile-paper button.link{font-size:12px}#profileTags button{font-size:12px;padding-inline:9px}}
@@ -1195,7 +1200,7 @@ const emoji=Object.fromEntries(topics.map(([name,icon])=>[name,icon]));
 emoji.重要="⭐";emoji.記事="📰";
 const recentKey="kiji-listen-recent",laterKey="kiji-listen-later";
 const pageSize=5;
-let recent=[],later=[],view="later",filterTag="",limit=pageSize,choice=null;
+let recent=[],later=[],view="later",filterTag="",limit=pageSize,choice=null,allTags=false;
 const infoCache=new WeakMap();
 
 // Topic relevance and supporting evidence are separate. A title, a star or
@@ -1300,7 +1305,7 @@ function topicValue(text){
 }
 // Read both the decision and its scope. Never carry context across ads or excluded topics.
 function personalResult(a,base,related){
- if(!signals.length)return base;
+ if(!signals.length)return base.points===100?{...base,points:99}:base;
  const meta=inspectArticle(a);
  if(meta.profileEpoch!==profileEpoch||meta.ratings!==a.jev||meta.starMatch!==related){
   const graded=base.jev?a.jev:[];
@@ -1391,8 +1396,17 @@ function personalResult(a,base,related){
   const comparison=qualified&&evidence.some(r=>r.delta)&&(sparse||boundary||evidence.some(r=>r.contrast))?9:0;
   const score=Math.round(12+match+support+jev+comparison+prior+(related?2:0));
   const promo=offers&&(!qualified||peak<1.5||!evidence.some(r=>r.decision||r.contrast&&r.result));
-  const cap=promo?45:!concrete&&peak<2.3?74:100;
-  const raw=parts.length?Math.min(cap,score):0;
+  // Keep the uncapped sum: scores above 100 still carry ranking information.
+  // Useful graded articles centered on 95 in the replay. Keep weak scores intact.
+  const scaled=base.jev&&score>50
+    ? Math.max(50+(score-50)*.4,80+(score-95)*1.15)
+    : score-Math.max(0,score-80)/2;
+  // Count distinct judgments, not sentences split from a single excerpt.
+  const direct=focus?.rank===1?graded.filter(g=>g.score>=2.6&&g.reason!=="none"&&
+    evidence.some(r=>r.grade===g&&r.best?.key===focus.key)):[];
+  const exceptional=qualified&&!offers&&direct.length>=2&&direct.some(g=>g.score>=2.8);
+  const cap=promo?45:!concrete&&peak<2.3?74:exceptional?100:99;
+  const raw=parts.length?Math.min(cap,Math.round(scaled)):0;
   const points=parts.length?Math.max(0,Math.min(cap,raw+adjustment)):0;
   const why=promo?"案内が中心で、判断材料は少なめです。":focus?"「"+focus.name+"」に関連。"+
    (points!==raw?"これまでの評価で"+(points>raw?"+":"")+(points-raw)+"点。":"")+
@@ -1891,7 +1905,21 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
   }
   if(!preview&&(!past||rec.score||rec.personal||rec.jev||el("sortOrder").value==="points"))card.append(pickBox(item,past?"history":"later",rec));
   const foot=node("div","foot"),tags=node("div","tags");
-  addTags(tags,articleTags(item));foot.append(tags);card.append(foot);
+  const labels=articleTags(item);
+  if(!preview&&labels.indexOf(filterTag)>1)labels.unshift(...labels.splice(labels.indexOf(filterTag),1));
+  addTags(tags,labels);foot.append(tags);card.append(foot);
+  if(!preview&&labels.length>2){
+    const rest=Array.from(tags.children).slice(2);
+    const toggle=node("button","toggleTags");
+    const expand=open=>{
+      for(const tag of rest)tag.hidden=!open;
+      toggle.textContent=open?"閉じる":"＋"+rest.length;
+      toggle.setAttribute("aria-expanded",String(open));
+      toggle.setAttribute("aria-label",open?"タグを閉じる":"残りのタグを"+rest.length+"件表示");
+    };
+    toggle.onclick=e=>{e.stopPropagation();expand(rest[0].hidden)};
+    expand(false);tags.append(toggle);
+  }
   if(preview)return card;
   const trash=node("button","trash");
   trash.setAttribute("aria-label","削除："+d.title);
@@ -1944,14 +1972,26 @@ function showRecent(){
   }
   const topicsBox=el("topics");
   topicsBox.replaceChildren();
-  if(rows.length||filterTag)for(const [t,count] of counts){
-    const b=node("button","",t+(Object.hasOwn(emoji,t)?emoji[t]:""));
+  const names=rows.length||filterTag?[...counts.keys()]:[];
+  const overflow=names.length>6;
+  if(!overflow)allTags=false;
+  if(!allTags&&overflow&&names.indexOf(filterTag)>=5)names.splice(4,0,...names.splice(names.indexOf(filterTag),1));
+  for(const t of overflow&&!allTags?names.slice(0,5):names){
+    const count=counts.get(t),b=node("button");
+    b.append(node("span","",t+(Object.hasOwn(emoji,t)?emoji[t]:"")));
+    b.title=t;
     b.dataset.tag=t;
     b.disabled=!count&&filterTag!==t;
     b.setAttribute("aria-pressed",String(filterTag===t));
     b.append(node("b","",count));
-    b.onclick=()=>{notice("");filterTag=filterTag===t?"":t;limit=pageSize;showRecent()};
+    b.onclick=()=>{notice("");filterTag=filterTag===t?"":t;limit=pageSize;allTags=false;showRecent()};
     topicsBox.append(b);
+  }
+  if(overflow){
+    const toggle=node("button","toggleTags",allTags?"閉じる ⌃":"すべて表示 ⌄");
+    toggle.setAttribute("aria-expanded",String(allTags));
+    toggle.onclick=()=>{allTags=!allTags;showRecent()};
+    topicsBox.append(toggle);
   }
   const filtered=rows.filter(a=>!filterTag||(filterTag==="重要"?a.starred:articleTags(a).includes(filterTag)));
   const order=el("sortOrder").value;
@@ -1982,7 +2022,7 @@ function showRecent(){
 }
 function switchTab(name){
   if(view!==name)el("sortOrder").value=name==="later"?"recommended":"new";
-  notice("");view=name;filterTag="";limit=pageSize;el("query").value="";
+  notice("");view=name;filterTag="";allTags=false;limit=pageSize;el("query").value="";
   el("searchBar").hidden=true;el("find").setAttribute("aria-expanded","false");
   showRecent();
 }
@@ -2411,21 +2451,16 @@ function displayProfile(){
   line("役立った　"+count+" / "+votes.length+"件","　直近20記事で16件が目標（"+progress+"）。");
   for(const [id,effect] of effects)line(workKinds[id][0]+"　",effect+"。");
  }
- if(!el("myFeedback").dataset.dirty&&document.activeElement!==el("myFeedback"))el("myFeedback").value=manual.note||"";
  for(const id of ["editPersona","myFeedback","addTopic","editTopics","savePersona","removeTopic","saveTopic","autoTopic","undoPersona","revertProfile"])el(id).disabled=!profileOwner||profileBusy;
  for(const b of tags.querySelectorAll("button"))b.disabled=!profileOwner||profileBusy;
  refreshSave();
 }
 function refreshSave(){
- el("applyFeedback").disabled=!profileOwner||profileBusy||el("myFeedback").value.trim()===(manual.note||"");
+ el("applyFeedback").disabled=!profileOwner||profileBusy||!el("myFeedback").value.trim();
 }
 function repaintProfile(){
  rebuildSignals();
- const draft=el("myFeedback").value;
  displayProfile();
- if(draft!==(manual.note||"")&&profileOwner&&el("myFeedback").dataset.dirty){
-   el("myFeedback").value=draft;refreshSave();
- }
  showRecent();
  if(choice&&!el("choice").hidden)el("preview").replaceChildren(articleCard(choice,true));
  if(doc&&!el("reader").hidden){
@@ -2454,7 +2489,7 @@ function forgetProfile(){
  lastProfile="";profileOwner=null;manual={};daily=null;previousSettings=null;profileBusy=false;
  el("cancelPersona").click();closeTopics();
  for(const id of ["leadText","personaText","listeningText","myFeedback","tagName"])el(id).value="";
- delete el("myFeedback").dataset.dirty;delete el("tagPanel").dataset.current;el("tagChoice").replaceChildren();
+ delete el("tagPanel").dataset.current;el("tagChoice").replaceChildren();
  el("personaSaved").hidden=el("profileStatus").hidden=el("prefMsg").hidden=true;
  repaintProfile();
 }
@@ -2468,8 +2503,7 @@ async function storePreferences(value,message,where="profileStatus",undo=false){
  if(!uid||!collection||client?.auth.currentUser?.uid!==uid||profileBusy)return false;
  const prior=newSettings();
  profileBusy=true;el("prefMsg").hidden=false;el("prefMsg").textContent="設定を同期中…";
- const draft=el("myFeedback").value;
- displayProfile();el("myFeedback").value=draft;
+ displayProfile();
  try{
   value.updatedAt=Date.now();
   await client.db.setDoc(client.db.doc(collection,manualId),value);
@@ -2480,7 +2514,7 @@ async function storePreferences(value,message,where="profileStatus",undo=false){
   el("personaSaved").hidden=el("profileStatus").hidden=true;
   const out=el(where);out.hidden=false;
   out.querySelector("span").textContent=message;out.querySelector("button").hidden=undo;
-  if(undo||value.note!==prior.note)delete el("myFeedback").dataset.dirty;
+  out.removeAttribute("data-note");
   repaintProfile();
   return true;
  }catch{
@@ -2490,13 +2524,10 @@ async function storePreferences(value,message,where="profileStatus",undo=false){
   }
   return false;
  }finally{
-  if(token===generation&&uid===profileOwner){profileBusy=false;displayProfile();
-   if(el("myFeedback").dataset.dirty)el("myFeedback").value=draft;
-   refreshSave()
-  }
+  if(token===generation&&uid===profileOwner){profileBusy=false;displayProfile()}
  }
 }
-el("myFeedback").oninput=()=>{el("myFeedback").dataset.dirty="1";refreshSave()};
+el("myFeedback").oninput=refreshSave;
 const profileFields=["leadText","personaText","listeningText"];
 el("editPersona").onclick=()=>{
  const editedProfile=profileSummary();el("leadText").value=editedProfile.lead;
@@ -2517,7 +2548,7 @@ el("personaForm").onsubmit=el("applyFeedback").onclick=async event=>{
  event.preventDefault();
  const correcting=event.currentTarget.id==="personaForm";
  const message=el(correcting?"personaText":"myFeedback").value.trim();
- if(correcting?profileFields.some(id=>!el(id).value.trim()):message===(manual.note||""))return;
+ if(profileBusy||!profileOwner||!message||correcting&&profileFields.some(id=>!el(id).value.trim()))return;
  const value=newSettings();
  if(correcting){
   const current=profileSummary();
@@ -2527,8 +2558,16 @@ el("personaForm").onsubmit=el("applyFeedback").onclick=async event=>{
  }else value.note=message;
  const rules=new Map(tagExamples.map(([name,_,__,id])=>[name,workKinds[id][1]]));
  for(const t of myTopics)if(!rules.has(t.name))rules.set(t.name,null);
- let found=false;
+ const changes=new Map();
  for(const part of (correcting&&message===profileSummary().summary?"":message).split(/[、。！\n,]/)){
+  // A specific new interest takes precedence over an embedded broader term such as AI.
+  const subject=!correcting&&part.normalize("NFKC").trim().match(/^(?:(?:最近は?|今は|今年は|今後は|\d{4}年[のは])\s*)*([\p{L}\p{N}][\p{L}\p{N} .+#・ー-]{0,25}?)(?:の(?:動向|トレンド|最新情報))?に[はも]?(?:注目(?:して(?:い?ます|いる|る)|したい)?|(?:興味|関心)が(?:ある|あります))!?$/u);
+  if(subject){
+   const label=subject[1].trim();
+   const name=[...rules.keys()].find(n=>normTag(n)===normTag(label))||label;
+   if(name.length<=26&&name!=="重要"&&name!=="記事")changes.set(name,1);
+   continue;
+  }
   const text=normTag(part),loc=text.indexOf("より");
   const direction=/減ら|控え|少な|下げ|不要|知ってい|興味がない/.test(text)?-1:
     /優先|増や|多め|上げ|たくさん|重視|中心|もっと|知りたい|強化|学びたい/.test(text)?1:
@@ -2537,14 +2576,29 @@ el("personaForm").onsubmit=el("applyFeedback").onclick=async event=>{
   for(const [name,re] of rules){
     const pos=text.indexOf(normTag(name)),at=pos>=0?pos:re?text.search(re):-1;
     if(at<0)continue;
-    setOverride(value,{name,rank:loc>at?-direction:direction});found=true;
+    changes.set(name,loc>at?-direction:direction);
   }
  }
- const msg=correcting?"プロフィールを修正しました":found?"タグの優先度を更新しました":message?"希望を保存しました。優先度はタグから指定できます。":"入力した希望を消しました";
- if(await storePreferences(value,msg,correcting?"personaSaved":"profileStatus")){
-  if(correcting){el("cancelPersona").click();window.scrollTo(0,0)}
-  else{el("myFeedback").blur();el("profileStatus").scrollIntoView({block:"nearest"})}
+ for(const [name,rank] of changes)setOverride(value,{name,rank});
+ if(correcting){
+  if(await storePreferences(value,"プロフィールを修正しました","personaSaved")){
+   el("cancelPersona").click();window.scrollTo(0,0);
+  }
+  return;
  }
+ const input=el("myFeedback"),button=el("applyFeedback"),status=el("profileStatus");
+ const details=[...changes].map(([name,rank])=>"「"+name+"」を"+(rank>0?"優先します":rank<0?"減らします":"通常に戻します")+"。");
+ const msg=changes.size?"✓ おすすめに反映しました\n"+details.join("\n"):
+  "希望を保存しました。おすすめは変わっていません。「タグを編集」から優先度を指定できます。";
+ status.hidden=true;
+ button.textContent="反映中…";
+ try{
+  if(await storePreferences(value,msg)){
+   input.value="";input.blur();refreshSave();
+   status.toggleAttribute("data-note",!changes.size);
+   status.scrollIntoView({block:"nearest"});
+  }
+ }finally{button.textContent="おすすめに反映"}
 };
 el("undoPersona").onclick=el("revertProfile").onclick=async event=>{
  if(previousSettings)await storePreferences(previousSettings,"変更を取り消しました",event.currentTarget.parentNode.id,true);
