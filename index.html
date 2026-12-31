@@ -149,7 +149,8 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 #searchBar{background:white;padding-left:10px;border:1px solid var(--line);border-radius:13px;margin-bottom:10px}
 #query{border:none;min-width:0;flex:1;font:inherit;font-size:16px;color:inherit;min-height:42px}
 #topics{display:flex;gap:0 7px;flex-wrap:wrap}
-#topics button{isolation:isolate;position:relative;background:transparent;flex:0 0 calc((100% - 14px)/3);padding:0 3px;font-weight:650}
+#topics button{isolation:isolate;position:relative;background:transparent;flex:1 0 auto;min-width:calc((100% - 14px)/3);max-width:100%;padding:4px 10px;font-weight:650;white-space:normal;overflow-wrap:anywhere}
+#topics button b{flex:none}
 #topics button:before{position:absolute;content:"";z-index:-1;inset:3px 0;border:1px solid #d0d7dc;background:white;border-radius:30px}
 #topics button[aria-pressed=true]{color:#00668f}
 #topics button[aria-pressed=true]:before{border:2px solid #0076a6;background:#e2f5fc}
@@ -170,7 +171,9 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 .star[aria-pressed=true]{color:#9b5b00}
 #entry .summary,.summary{font-size:13.5px;line-height:1.7;margin:10px 0 11px;white-space:pre-line}
 .foot{margin-top:12px;gap:5px;flex-wrap:wrap}
-.tags{gap:5px;flex-wrap:wrap}
+.tags{gap:5px;flex-wrap:wrap;min-width:0;max-width:100%}
+.tags span{max-width:100%;overflow-wrap:anywhere}
+.tags span.interest{background:#e3f4fb;color:#095877}
 .tags span{border-radius:30px;padding:4px 10px;font-weight:600;font-size:11.5px;line-height:1.4;background:#f0f1f2}
 #recentList .listen{margin-left:auto;color:white;background:var(--primary);padding:0 15px;font-weight:700}
 #recentList article{cursor:pointer;margin-top:10px}
@@ -246,6 +249,11 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 #profileTags button[aria-pressed=true]{box-shadow:0 0 0 1.5px var(--primary)}
 #profileTags button[data-rank="-1"]{color:#566870;border-color:#dee4e7;background:#f3f5f6}
 #profileTags svg{width:13px;height:13px;flex:none}
+#profileTags small,#articleChoices small{font-size:11px;white-space:nowrap;opacity:.85}
+#fromArticles{margin-top:8px;color:#00678c;font-size:13px}
+#fromArticles summary{cursor:pointer;font-weight:600;padding:8px 0}
+#articleChoices{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+#articleChoices button{display:inline-flex;gap:5px;align-items:center;font-size:13px;min-height:40px;padding:6px 10px;background:#fff;color:#155672;border:1px solid #bfd9e4}
 .profile-paper .my-recs{padding-top:14px}
 #profileRecs{padding:11px 13px;margin:9px 0 0;background:#e5f6ef;border-radius:13px;list-style:none}
 #profileRecs li{word-break:auto-phrase;position:relative;color:#1c5045;font-size:13.5px;line-height:1.65;padding-left:16px}
@@ -269,7 +277,6 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 #saveTopic{border:1px solid #b5d8e6;color:#005f85;background:white;min-height:38px;margin-left:auto}
 #profileStatus:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:7px;font-size:12px;color:#19634e;margin-top:9px;overflow-wrap:anywhere}
 #profileStatus button{flex:none}
-.profile-caption{font-size:11px;color:#607178;text-align:center;margin:14px 10px 2px}
 @media(max-width:400px){#homeActions #add{padding:0 10px}#homeActions #syncToggle,#homeActions #find{width:35px}#openProfile{width:33px}header{padding-inline:9px}}
 @media(max-width:360px){header{gap:2px;padding-inline:7px}.brand{font-size:14px;gap:4px}.brand svg{width:28px}#homeActions #add{padding:0 7px}#homeActions #syncToggle,#homeActions #find,#openProfile{width:30px}#homeActions svg{width:19px}.profile-paper{padding-inline:13px}#profileRecs li{font-size:13px}.profile-paper button.link{font-size:12px}#profileTags button{font-size:12px;padding-inline:9px}}
 
@@ -507,6 +514,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     <button id="addTopic" class="link" type="button">＋ 追加</button>
    </div>
    <div id="profileTags" aria-label="関心のあるタグ"></div>
+   <details id="fromArticles" hidden>
+    <summary>記事のタグから追加</summary>
+    <div id="articleChoices"></div>
+   </details>
   </section>
   <section class="my-recs">
    <h2><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16v-4a9 9 0 0 1 18 0v4M3 13h4v8H5a2 2 0 0 1-2-2zm18 0h-4v8h2a2 2 0 0 0 2-2z"/></svg>こんな記事をおすすめします</h2>
@@ -532,7 +543,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
    <div id="profileStatus" role="status" hidden><span></span><button type="button" id="revertProfile" class="link">元に戻す</button></div>
   </section>
  </div>
- <p class="profile-caption">プロフィールと修正内容は本人用の同期先に保存します。機密情報は入力しないでください。</p>
 </section>
 <section id="entry">
 <section id="appUpdate" aria-label="アプリの更新" hidden>
@@ -1271,7 +1281,10 @@ function rebuildSignals(){
   else byName.set(key,{...byName.get(key),name:change.name,id:topicType(change.name),rank:change.rank});
  }
  myTopics=[...byName.values()].map((t,i)=>({...t,color:i%4}));
- signals=myTopics.map(t=>({...t,test:workKinds[t.id]?.[1],key:normTag(t.name)}));
+ signals=myTopics.map(t=>{
+  const key=normTag(t.name),label=topics.find(([name])=>normTag(name)===key);
+  return {...t,key,test:label?new RegExp(label[2].source,"i"):workKinds[t.id]?.[1]};
+ });
  rebuildVotes();
  profileEpoch++;
 }
@@ -1705,12 +1718,24 @@ function node(type,cls,text){
   if(text!=null)n.textContent=text;
   return n;
 }
+function articleTags(item){
+  const labels=describe(item).tags;
+  if(!signals.length)return labels;
+  const text=normTag([item.headline,item.body,item.original].filter(Boolean).join(" "));
+  const names=new Map();
+  for(const s of signals){
+    if(s.name==="重要"||s.name==="記事")continue;
+    if(s.test?.test(text)||text.includes(s.key))names.set(s.key,s.name);
+  }
+  for(const tag of labels)if(tag!=="記事"&&!names.has(normTag(tag)))names.set(normTag(tag),tag);
+  return names.size?[...names.values()]:labels;
+}
 function addTags(box,tags){
-  box.replaceChildren(...tags.map(t=>node("span","",t+emoji[t])));
+  box.replaceChildren(...tags.map(t=>node("span",signals.some(s=>s.name===t)?"interest":"",t+(Object.hasOwn(emoji,t)?emoji[t]:""))));
 }
 function paintReader(){
   const d=describe(doc);
-  addTags(el("readerTags"),d.tags);
+  addTags(el("readerTags"),articleTags(doc.clip?.item||doc));
   el("readerArt").setAttribute("href","#ll-"+d.art);
 }
 function excerptTime(parts){
@@ -1866,7 +1891,7 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
   }
   if(!preview&&(!past||rec.score||rec.personal||rec.jev||el("sortOrder").value==="points"))card.append(pickBox(item,past?"history":"later",rec));
   const foot=node("div","foot"),tags=node("div","tags");
-  addTags(tags,d.tags);foot.append(tags);card.append(foot);
+  addTags(tags,articleTags(item));foot.append(tags);card.append(foot);
   if(preview)return card;
   const trash=node("button","trash");
   trash.setAttribute("aria-label","削除："+d.title);
@@ -1905,19 +1930,22 @@ function showRecent(){
   const terms=q.split(/\s+/);
   const rows=(past?recent:later).filter(a=>{
     if(!q)return true;
-    const text=[a.body,a.original,a.headline,a.origin,dateLabel(a.savedAt),dateLabel(a.playedAt),...describe(a).tags].join(" ").normalize("NFKC").toLowerCase();
+    const text=[a.body,a.original,a.headline,a.origin,dateLabel(a.savedAt),dateLabel(a.playedAt),...articleTags(a)].join(" ").normalize("NFKC").toLowerCase();
     return terms.every(word=>text.includes(word));
   });
   const counts=new Map([["重要",0]]);
   for(const a of rows){
-    for(const t of describe(a).tags)counts.set(t,(counts.get(t)||0)+1);
+    for(const t of articleTags(a))counts.set(t,(counts.get(t)||0)+1);
     if(a.starred)counts.set("重要",counts.get("重要")+1);
   }
-  if(filterTag&&!counts.has(filterTag))counts.set(filterTag,0);
+  if(filterTag&&!counts.has(filterTag)){
+    if(q&&(Object.hasOwn(emoji,filterTag)||signals.some(s=>s.name===filterTag)))counts.set(filterTag,0);
+    else filterTag="";
+  }
   const topicsBox=el("topics");
   topicsBox.replaceChildren();
   if(rows.length||filterTag)for(const [t,count] of counts){
-    const b=node("button","",t+emoji[t]);
+    const b=node("button","",t+(Object.hasOwn(emoji,t)?emoji[t]:""));
     b.dataset.tag=t;
     b.disabled=!count&&filterTag!==t;
     b.setAttribute("aria-pressed",String(filterTag===t));
@@ -1925,7 +1953,7 @@ function showRecent(){
     b.onclick=()=>{notice("");filterTag=filterTag===t?"":t;limit=pageSize;showRecent()};
     topicsBox.append(b);
   }
-  const filtered=rows.filter(a=>!filterTag||(filterTag==="重要"?a.starred:describe(a).tags.includes(filterTag)));
+  const filtered=rows.filter(a=>!filterTag||(filterTag==="重要"?a.starred:articleTags(a).includes(filterTag)));
   const order=el("sortOrder").value;
   const stars=interestsFromStars(),scores=new Map();
   const rec=a=>{
@@ -2213,6 +2241,7 @@ async function mergeArticles(snapshot,first,token){
     view="later";filterTag="";
   }
   showRecent();
+  if(!el("personalPanel").hidden)displayProfile();
 }
 function stopWatching(){
   generation++;
@@ -2324,27 +2353,50 @@ function profileSummary(){
 }
 function displayProfile(){
  const d=activeDaily(),current=profileSummary();
- el("profileDate").textContent=d?"Obsidian "+dateLabel(d.updatedAt):daily?"更新待ち":profileOwner?"連携待ち":"未接続";
+ el("profileDate").hidden=!!d;
+ el("profileDate").textContent=d?"":daily?"更新待ち":profileOwner?"連携待ち":"未接続";
  el("personaSource").textContent=manual.summary||manual.lead?"あなたが修正したプロフィール":d?"AIが理解したあなた":"パーソナライズ";
  el("personaLead").textContent=current.lead;
  el("mySummary").textContent=current.summary;
  el("myListening").textContent=current.listening;
  const msg=!profileOwner?"雲マークからログインすると、好みを保存できます。":daily&&!d?"前回の更新から21日が過ぎたため、自動の優先度を解除しました。":!d?"Macの初回接続を待っています。手動のタグは今から使えます。":"";
- el("profileIntro").textContent=msg||"仕事の関心に合わせて、保存済みの記事も選び直します。";
+ el("profileIntro").textContent=msg||"Obsidianから読み取った関心と、ここで選んだタグをおすすめに反映します。";
  const focus=myTopics.filter(t=>t.rank===1).map(t=>t.name);
  const trend=(d?.topics||[]).filter(t=>t.rank===2&&Date.now()-d.updatedAt<7*86400000).map(t=>workKinds[t.id][0]);
  el("changes").textContent=trend.length?"直近の関心　"+trend.join("・"):"";el("changes").hidden=!trend.length;
- const tags=el("profileTags");
- tags.replaceChildren();
+ const tags=el("profileTags"),choices=el("articleChoices"),counts=new Map();
+ tags.replaceChildren();choices.replaceChildren();
+ // Count the same saved article only once, even if it also appears in history.
+ if(profileOwner&&!el("personalPanel").hidden){
+  for(const a of [...later,...recent]){
+   const id=a.postId||a.original||a.body;
+   for(const name of articleTags(a)){
+    if(name==="記事"||name==="重要")continue;
+    if(!counts.has(name))counts.set(name,new Set());
+    counts.get(name).add(id);
+   }
+  }
+ }
  myTopics.forEach((t,i)=>{
   const b=node("button","",t.name);
   b.dataset.color=t.color;b.dataset.rank=t.rank;
-  b.setAttribute("aria-label",t.name+"、"+rankText(t.rank)+"。編集する");
+  const count=counts.get(t.name)?.size||0;
+  counts.delete(t.name);
+  b.append(node("small","",count+"件"));
+  b.setAttribute("aria-label",t.name+"、あとで聴くと再生履歴に"+count+"件、"+rankText(t.rank)+"。編集する");
   if(t.icon)b.prepend(node('span','',t.icon));
   if(t.rank)b.insertAdjacentHTML("beforeend",'<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+(t.rank>0?'M2 12 7 7l3 3 4-6M9 4h5v5':'M2 4 7 9l3-3 4 6M9 12h5V7')+'"/></svg>');
   b.onclick=()=>chooseTopic(i);tags.append(b)
  });
  if(!myTopics.length)tags.append(node("small","","まだタグがありません。"));
+ for(const [name,items] of [...counts].sort((a,b)=>b[1].size-a[1].size)){
+  const b=node("button","","＋ "+name);
+  b.dataset.tag=name;b.disabled=profileBusy;
+  b.append(node("small","",items.size+"件"));
+  b.onclick=()=>{chooseTopic(-1);el("tagName").value=name};
+  choices.append(b);
+ }
+ el("fromArticles").hidden=!choices.childElementCount;
  const list=el("profileRecs");list.replaceChildren();
  const line=(name,detail)=>{const li=node('li','','');li.append(node('strong','',name),document.createTextNode(detail));list.append(li)};
 
@@ -2359,7 +2411,7 @@ function displayProfile(){
   line("役立った　"+count+" / "+votes.length+"件","　直近20記事で16件が目標（"+progress+"）。");
   for(const [id,effect] of effects)line(workKinds[id][0]+"　",effect+"。");
  }
- if(document.activeElement!==el("myFeedback"))el("myFeedback").value=manual.note||"";
+ if(!el("myFeedback").dataset.dirty&&document.activeElement!==el("myFeedback"))el("myFeedback").value=manual.note||"";
  for(const id of ["editPersona","myFeedback","addTopic","editTopics","savePersona","removeTopic","saveTopic","autoTopic","undoPersona","revertProfile"])el(id).disabled=!profileOwner||profileBusy;
  for(const b of tags.querySelectorAll("button"))b.disabled=!profileOwner||profileBusy;
  refreshSave();
@@ -2376,7 +2428,10 @@ function repaintProfile(){
  }
  showRecent();
  if(choice&&!el("choice").hidden)el("preview").replaceChildren(articleCard(choice,true));
- if(doc&&!el('reader').hidden&&state!=="busy")drawFocus();
+ if(doc&&!el("reader").hidden){
+  paintReader();
+  if(state!=="busy")drawFocus();
+ }
 }
 const checkProfileAge=()=>{if(refreshAt&&Date.now()>=refreshAt)repaintProfile()};
 window.addEventListener("pageshow",checkProfileAge);
@@ -2546,7 +2601,7 @@ function profileOpen(){
  if(!el("personalPanel").hidden||el("entry").hidden||state!=="ready")return;
  priorScroll=scrollY;settings(false);notice("");el("entry").hidden=true;
  el("new").textContent="ホームに戻る";el("new").hidden=false;
- el("personalPanel").hidden=false;window.scrollTo(0,0);
+ el("personalPanel").hidden=false;displayProfile();window.scrollTo(0,0);
 }
 function profileClose(){
  if(el("personalPanel").hidden)return;
