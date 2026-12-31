@@ -181,6 +181,8 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 .tags span{border-radius:30px;padding:4px 10px;font-weight:600;font-size:11.5px;line-height:1.4;background:#f0f1f2}
 #recentList .listen{margin-left:auto;color:white;background:var(--primary);padding:0 15px;font-weight:700}
 #recentList article{cursor:pointer;margin-top:10px}
+#recentList .requeue{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:12px;color:#00688c;background:var(--soft);border:1px solid #b6dae7}
+#recentList .requeue:disabled{background:transparent;color:var(--muted);border-color:var(--line)}
 .pick{background:#edf8fb;color:var(--action);padding:11px 12px;border-radius:12px;margin:10px 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
 .pick strong{color:#00678c;font-size:13px;margin-right:8px}
 .pick.top{background:#e5f6ef;color:#20584b}
@@ -781,7 +783,8 @@ function translationLines(text,from){
   return parts;
 }
 let translationJob=null;
-async function translatePass(text,from,cache,signal){
+async function translatePass(text,from,cache,signal,preview){
+  const status=preview?el("shareInfo"):el("status");
   const to=modelPairs[from].to;
   const worker=new Worker("translation/translator-worker.js");
   let seq=0;
@@ -803,7 +806,7 @@ async function translatePass(text,from,cache,signal){
     });
   }
   try{
-    el("status").textContent="翻訳を準備中…";
+    status.textContent="翻訳を準備中…";
     await call("initialize",[{}]);
     const files=modelFiles(from), buffers=[];
     for(const url of files){
@@ -811,7 +814,7 @@ async function translatePass(text,from,cache,signal){
       let response=await cache?.match(url);
       const cached=!!response;
       if(!response){
-        el("status").textContent="翻訳データを取得中…";
+        status.textContent=(from==="en"?"日本語":"中国語")+"の翻訳データを取得中…（約"+modelPairs[from].mb+"MB）";
         response=await fetch(url,{signal,credentials:"omit",referrerPolicy:"no-referrer",redirect:"error"});
         if(!response.ok)throw Error("モデル取得失敗");
       }
@@ -823,10 +826,12 @@ async function translatePass(text,from,cache,signal){
     }
     const pair={from,to};
     await call("loadTranslationModel",[pair,{model:buffers[0],shortlist:buffers[1],vocabs:buffers.slice(2)}],buffers);
-    const parts=translationLines(text,from);
+    const heading=preview?.headline?translationLines(preview.headline,from):[];
+    const parts=[...heading,...translationLines(text,from)];
     const output=[];
     for(let i=0;i<parts.length;i+=5){
-      el("status").textContent="日本語に翻訳中…";
+      const lead=to==="ja"&&output.length?output.slice(0,2).join(" ").slice(0,100)+" …　":"";
+      status.textContent=lead+(to==="ja"?"日本語に翻訳中":"中国語を翻訳中")+"… "+Math.floor(100*i/parts.length)+"%";
       const batch=parts.slice(i,i+5);
       const texts=batch.map(text=>({text,html:false,qualityScores:false}));
       const rows=await call("translate",[{models:[pair],texts}]);
@@ -838,6 +843,7 @@ async function translatePass(text,from,cache,signal){
         output.push(value||batch[j]);
       }
     }
+    if(heading.length)preview.headline=output.splice(0,heading.length).join(" ");
     return output.join("\n");
   }finally{
     worker.terminate();
@@ -935,7 +941,7 @@ el("new").onclick=async()=>{
   if((toHistory||toLater) && !el("library").hidden)el("library").scrollIntoView({block:"start"});
   else window.scrollTo(0,0);
 };
-async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay,clip,jev}={}){
+async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay,clip,jev,original:source}={}){
   if(state!=="ready" || !text.trim()) return;
   settings(false);
   el('entry').hidden=false;el('reader').hidden=el('new').hidden=true;
@@ -943,7 +949,8 @@ async function openArticle(text,{lang="",origin="直接入力",headline,starred,
   update("busy","");notice("本文を読み込み中…");
   try{
     doc=await post({action:"open",body:text});
-    doc.language=sourceLanguage(doc.body,lang);
+    if(source)doc.original=source;
+    doc.language=(source||clip?.item.original)?"":sourceLanguage(doc.body,lang);
     doc.origin=origin;
     doc.headline=headline;
     doc.postId=postId;
@@ -1517,7 +1524,7 @@ function interestsFromStars(){
   }
   return counts;
 }
-// Only articles just retrieved from the public X endpoint can start a request.
+// Rank only public link previews, using offsets in the displayed text.
 const pendingRanks=new Map();
 const reasonText={
   evidence:["効果を確かめる数字","提案の根拠にするなら、何と比べてどれだけ変わったかを確認。"],
@@ -1805,7 +1812,7 @@ async function returnToFull(clip){
   if(state!=="ready")return;
   const a=clip.item;
   if(a.original||a.fromRecent||clip.place==="history"){
-    doc={...a,fromRecent:a.fromRecent||clip.place==="history",saved:await post({action:"saved",body:a.body})};
+    doc={...a,fromLater:a.fromLater||clip.place==="later",fromRecent:a.fromRecent||clip.place==="history",saved:await post({action:"saved",body:a.body})};
     original=false;render();
   }else await openArticle(a.body,{...a,fromLater:clip.place==="later"||a.fromLater});
   if(doc&&!doc.needsTranslation&&!original)markPassage(clip.parts[0]);
@@ -1931,7 +1938,8 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
     el("deleteDialog").showModal();
   };
   head.append(trash);
-  const label=past?(item.saved>=1?clock(item.saved)+" から":"最初から"):"全文 約"+d.minutes+"分";
+  const resume=past?item:recent.find(r=>same(r,item)&&r.body===item.body);
+  const label=resume?.saved>=1?clock(resume.saved)+" から":past?"最初から":"全文 約"+d.minutes+"分";
   const playButton=node("button","listen",label);
   playButton.setAttribute("aria-label",d.title+"を聴く "+label);
   playButton.insertAdjacentHTML("afterbegin",ico("go",15));
@@ -1939,6 +1947,20 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
   if(past&&item.duration){
     const bar=node("progress");bar.max=item.duration;bar.value=item.finished?item.duration:item.saved;
     bar.setAttribute("aria-label","再生位置");card.append(bar);
+  }
+  if(past){
+    const queued=later.some(a=>same(a,item));
+    const add=node("button","requeue");
+    add.disabled=queued;
+    add.innerHTML=ico("mark",17);
+    add.append(queued?"あとで聴くに追加済み":"あとで聴くに追加");
+    add.onclick=e=>{
+      e.stopPropagation();
+      if(later.some(a=>same(a,item)))return;
+      const {body,original,origin,headline,postId,starred,jev}=item;
+      saveItem({body,original,origin,headline,postId,starred,jev});
+    };
+    card.append(add);
   }
   card.onclick=()=>{
     if(state!=="ready"||el("entry").hidden||el("library").hidden)return;
@@ -2183,7 +2205,8 @@ async function pushArticle(item,history,playing=false){
   const queued=history?(playing?null:later.find(row=>same(row,item))):item;
   const value=JSON.parse(JSON.stringify(played && queued ? {
     history:true,item:{...played,changedAt:changed(item)},
-    queued:{...queued,body:queued.body===(played.original||played.body)?undefined:queued.body}
+    queued:{...queued,body:queued.body===played.body||queued.body===played.original?undefined:queued.body,
+      original:queued.body===played.body&&queued.original===played.original?undefined:queued.original}
   }:{item,history}));
   try{
     const id=await articleId(item);
@@ -2252,7 +2275,8 @@ async function mergeArticles(snapshot,first,token){
       recent=recent.filter(row=>!same(row,item));
       recent.push(item);
       if(queued){
-        later.push({...queued,body:queued.body||item.original||item.body,changedAt:changed(item)});
+        later.push({...queued,body:queued.body||item.body,original:queued.original||(!queued.body?item.original:undefined),
+          jev:queued.body?queued.jev:item.jev||(!item.original?queued.jev:undefined),changedAt:changed(item)});
         unread=true;
       }
     }else{
@@ -2945,7 +2969,7 @@ function webAddress(value) {
  const fallback="本文を選択して共有、または直接ペーストしてください。";
  const linkOnly=text=>text.trim().split(/\s+/).every(part=>
    /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|(?:x|twitter|note)\.com\/)\S+$/i.test(part));
- let busy=false, revision=0;
+ let busy=false,revision=0,linkJob=null;
  function classify(value){
    const text=value.trim();
    if(!text)return {};
@@ -2969,21 +2993,24 @@ function webAddress(value) {
  function refresh(){
    onEdit();
    const {id,note,web,unsupported}=classify(input.value);
-   fetchX.textContent=web?"Web記事を開く　→":note?"noteの記事を開く　→":"Xの投稿を開く　→";
+   fetchX.textContent=busy?"読み込みを中止":web?"Web記事を開く　→":note?"noteの記事を開く　→":"Xの投稿を開く　→";
    fetchX.hidden=!id;
    open.hidden=!!id;
    el("library").hidden=busy||!!input.value.trim();
    el("find").hidden=el("library").hidden;
    el("saveInput").hidden=busy||!!id||!!unsupported||!input.value.trim();
    el("add").disabled=busy;
-   fetchX.disabled=busy||state!=="ready";
+   fetchX.disabled=state!=="ready";
    open.disabled=open.disabled||busy||!!id||!!unsupported;
    info.textContent=note||web?"":id?"投稿IDをFxTwitterに送信":
      unsupported?"このリンクからは取得できません。"+fallback:"";
  }
- input.oninput=()=>{
+ input.oninput=event=>{
    revision++;
+   linkJob?.abort();
+   busy=false;
    refresh();
+   if(event?.inputType==="insertFromPaste"&&classify(input.value).id)void getPost();
  };
  function available(){return state==="ready"&&!el("entry").hidden&&!busy}
  function postText(result,id){
@@ -2998,16 +3025,21 @@ function webAddress(value) {
    const headline=typeof tweet.article?.title==="string"?tweet.article.title.trim().slice(0,200):undefined;
    return {text,lang:typeof tweet.lang==="string" && tweet.lang || "und",origin,headline};
  }
- fetchX.onclick=()=>getPost();
+ fetchX.onclick=()=>{
+   if(!busy)return getPost();
+   linkJob?.abort();
+   linkJob=null;revision++;busy=false;refresh();
+   info.textContent="読み込みを中止しました。";
+ };
  async function getPost(){
    if(!available())return;
    const before=input.value, start=revision;
    const {id,note,web}=classify(before);
    if(!id)return;
    busy=true;
-   refresh();
+   input.blur();refresh();
    info.textContent="本文を取得中…";
-   const controller=new AbortController();
+   const controller=linkJob=new AbortController();
    const timer=setTimeout(()=>controller.abort(),12000);
    let article, failure;
    try {
@@ -3047,14 +3079,34 @@ function webAddress(value) {
        if(!response.ok)throw Error();
        article=postText(await response.json(),id);
      }
-   } catch {} finally {
+     // The download timeout ends before the on-device translation starts.
      clearTimeout(timer);
-     busy=false;
-     refresh();
+     controller.signal.throwIfAborted();
+     const lang=sourceLanguage(article.text,article.lang);
+     if(lang){
+       failure="日本語に翻訳できませんでした。通信環境や空き容量を確認して、もう一度お試しください。";
+       let cache;
+       try{cache=await caches.open("kiji-translation-1")}catch{}
+       const title={headline:article.headline};
+       let result=article.text;
+       for(const from of lang==="en"?["en"]:[lang,"en"]){
+         controller.signal.throwIfAborted();
+         result=await translatePass(result,from,cache,controller.signal,title);
+       }
+       controller.signal.throwIfAborted();
+       if(result===article.text||!/[ぁ-んァ-ヶ一-龠]/.test(result))throw Error();
+       article.original=article.text;
+       article.text=result;
+       article.headline=title.headline&&/[ぁ-んァ-ヶ一-龠]/.test(title.headline)?title.headline:undefined;
+       article.lang="ja";
+     }
+   } catch {article=null} finally {
+     clearTimeout(timer);
+     if(linkJob===controller){linkJob=null;busy=false;refresh()}
    }
    if(start!==revision||input.value!==before||!available())return;
    if(!article){info.textContent=failure||(web?"Web記事の本文を取得できませんでした。":note?"noteの記事を取得できませんでした。":"投稿を取得できませんでした。")+fallback;return}
-   previewArticle({body:article.text,lang:article.lang,origin:article.origin,headline:article.headline,postId:article.postId||(note?"note:"+id:id)},true);
+   previewArticle({body:article.text,original:article.original,lang:article.lang,origin:article.origin,headline:article.headline,postId:article.postId||(note?"note:"+id:id)},true);
  };
  el("copySetup").onclick=async()=>{
    try {
