@@ -629,7 +629,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <svg class="art" viewBox="0 0 120 120" aria-hidden="true"><use id="readerArt" href="#ll-note"/></svg></div>
 <div id="focusTools"></div>
 <p id="hint"></p>
-<button class="primary" id="translate" hidden>日本語に翻訳して聴く</button>
+<button class="primary" id="translate" hidden>日本語に翻訳する</button>
 <button id="cancelTranslation" hidden>翻訳を中止</button>
 <div id="tools" class="row"><small id="count"></small><div id="source"></div>
 <button class="link" hidden id="swap">原文を表示</button>
@@ -872,7 +872,7 @@ async function translateArticle(){
     if(size && doc.downloadOffered!==lang){
       doc.downloadOffered=lang;
       el("hint").textContent="";
-      btn.textContent="翻訳データを取得して聴く（約"+(size+6)+"MB）";
+      btn.textContent="翻訳データを取得して翻訳（約"+(size+6)+"MB）";
       btn.hidden=false;
       return;
     }
@@ -897,7 +897,7 @@ async function translateArticle(){
     update("ready","");
   }
   if(signal.reason==="back"){el("new").click();return}
-  if(ok){render();await send("play")}
+  if(ok)render();
 }
 el("cancelTranslation").onclick=()=>translationJob?.abort();
 
@@ -941,7 +941,7 @@ el("new").onclick=async()=>{
   if((toHistory||toLater) && !el("library").hidden)el("library").scrollIntoView({block:"start"});
   else window.scrollTo(0,0);
 };
-async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,autoplay,clip,jev,original:source}={}){
+async function openArticle(text,{lang="",origin="直接入力",headline,starred,postId,savedAt,fromLater,clip,jev,original:source}={},playRequested=false){
   if(state!=="ready" || !text.trim()) return;
   settings(false);
   el('entry').hidden=false;el('reader').hidden=el('new').hidden=true;
@@ -966,7 +966,7 @@ async function openArticle(text,{lang="",origin="直接入力",headline,starred,
     original=false;
     notice("");render();
     if(doc.needsTranslation)await translateArticle();
-    else if(autoplay)await send("play");
+    else if(playRequested)await send("play");
   }catch(e){
     notice("記事を開けませんでした。本文を直接貼り付けてください。");
     update("ready","");
@@ -1025,7 +1025,7 @@ field.oninput=event=>{
     doc.needsTranslation=!!doc.language;
     el("hint").textContent="";
     el("source").textContent=doc.needsTranslation?(doc.language==="en"?"英語の原文":"中国語の原文"):doc.original?"日本語訳":"";
-    el("translate").textContent="日本語に翻訳して聴く";
+    el("translate").textContent="日本語に翻訳する";
     drawFocus();
   }
   el("swap").hidden=!doc?.original;
@@ -1804,7 +1804,7 @@ async function hearParts(item,place,parts){
   choice=null;el("choice").hidden=true;
   const text=parts.map(p=>p.text).join("\n\n");
   await openArticle(text,{lang:item.lang,origin:item.origin,headline:item.headline||describe(item).title,
-    fromLater:place==="later"||item.fromLater,clip,autoplay:true});
+    fromLater:place==="later"||item.fromLater,clip},true);
 }
 async function returnToFull(clip){
   if(state==="busy")return;
@@ -1866,7 +1866,7 @@ function drawFocus(){
     box.append(node("strong","","要点のみ"),document.createTextNode("本文の"+pos+(pos.endsWith("冒頭")?"":"付近")));
     const a=doc.clip.item;
     const needsTranslation=!a.original&&sourceLanguage(a.body,a.lang);
-    const full=node("button","short",needsTranslation?"全文を日本語で聴く":"全文を開く");
+    const full=node("button","short",needsTranslation?"全文を日本語で開く":"全文を開く");
     full.onclick=()=>returnToFull(doc.clip);
     box.append(full);
     pane.append(box);
@@ -1963,11 +1963,13 @@ function articleCard(item,preview=false,rec=recommendation(item,interestsFromSta
     };
     head.insertBefore(add,trash);
   }
-  card.onclick=()=>{
+  card.onclick=e=>{
     if(state!=="ready"||el("entry").hidden||el("library").hidden)return;
-    if(!past){listen(item,"later");return}
+    const playRequested=playButton.contains(e.target);
+    if(!past){openArticle(item.body,{...item,fromLater:true},playRequested);return}
     doc={...item,needsTranslation:false,fromRecent:true};
-    original=false;notice("");render();send("play");
+    original=false;notice("");render();
+    if(playRequested)send("play");
   };
   return card;
 }
@@ -2080,12 +2082,12 @@ function saveItem(item){
   switchTab("later");
   notice("「あとで聴く」に保存しました");
 }
-function listen(item,from){
+function listen(item){
   choice=null;el("choice").hidden=true;
-  openArticle(item.body,{...item,fromLater:from==="later",autoplay:true});
+  openArticle(item.body,{...item,fromLater:false},true);
 }
 el("saveLater").onclick=()=>{if(choice)saveItem(choice)};
-el("listenNow").onclick=()=>{if(choice)listen(choice,"share")};
+el("listenNow").onclick=()=>{if(choice)listen(choice)};
 el("skipShare").onclick=()=>el("new").click();
 el("saveInput").onclick=()=>{
   const body=input.value.trim();
