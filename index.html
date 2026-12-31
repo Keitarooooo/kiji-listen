@@ -187,6 +187,10 @@ header:has(#new:not([hidden])) #homeActions{display:none}
 .pick .part{display:block;text-align:left;width:100%;padding:9px 0;border:0;border-top:1px solid #b8d6da;border-radius:0;background:none;color:var(--ink);font-size:13px;font-weight:400;line-height:1.7;overflow-wrap:anywhere}
 .pick .part b{color:#00648e;display:block;font-size:12px}
 #focusTools:empty{display:none}
+.vote{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;color:var(--muted);font-size:12px}
+.vote span{flex-basis:100%}
+.vote button{font-size:13px;padding:5px 11px;min-height:44px;background:white;border:1px solid #b8d6da;color:var(--action)}
+.vote button[aria-pressed=true]{background:var(--action);color:white}
 #reader:has(#focusTools .pick) #body{height:clamp(120px,23vh,235px)}
 #reader:has(.clipMode) #body{background:#f8fcfd}
 .scoreLine{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:3px}
@@ -1229,6 +1233,29 @@ function topicType(name){
 function activeDaily(){
  return daily&&daily.updatedAt>Date.now()-21*86400000?daily:null;
 }
+// Rebuild from explicit, distinct article ratings. Reversing a vote reverses its effect.
+let votes=[],effects=new Map();
+function rebuildVotes(){
+ votes=[];effects=new Map();
+ if(!Array.isArray(manual.votes))return;
+ for(const v of manual.votes){
+  if(!v||typeof v.id!=="string"||!/^[a-f0-9]{64}$/.test(v.id)||![1,-1].includes(v.value)||
+     typeof v.topic!=="string"||v.topic&&!Object.hasOwn(workKinds,v.topic)||votes.some(x=>x.id===v.id))continue;
+  votes.push({id:v.id,topic:v.topic,value:v.value});
+  if(votes.length===20)break;
+ }
+ for(const t of signals){
+  if(!t.id)continue;
+  const group=votes.filter(v=>v.topic===t.id);
+  if(!group.length)continue;
+  const conflict=group.some(v=>v.value!==group[0].value);
+  const pinned=manual.tags?.some(x=>topicType(x.name)===t.id);
+  t.boost=group.length<2||conflict||pinned?0:group[0].value*6;
+  const effect=conflict?"評価が分かれたため保留":pinned?"手動の設定を優先":group.length<2?"別の記事で同じ評価が続くまで保留":
+   t.boost>0?"おすすめを強めます（＋6点）":"おすすめを控えます（−6点）";
+  effects.set(t.id,group.length+"件 · "+effect);
+ }
+}
 function rebuildSignals(){
  const ctx=activeDaily(),byName=new Map();
  clearTimeout(expiryTimer);
@@ -1245,6 +1272,7 @@ function rebuildSignals(){
  }
  myTopics=[...byName.values()].map((t,i)=>({...t,color:i%4}));
  signals=myTopics.map(t=>({...t,test:workKinds[t.id]?.[1],key:normTag(t.name)}));
+ rebuildVotes();
  profileEpoch++;
 }
 function topicValue(text){
@@ -1253,48 +1281,116 @@ function topicValue(text){
  for(const s of signals){
   if(!(s.test?.test(cleaned)||cleaned.includes(s.key)))continue;
   if(s.rank<0)avoid=s;
-  else if(!best||best.rank<s.rank)best=s;
+  else if(!best||best.rank<s.rank||best.rank===s.rank&&(s.boost||0)>(best.boost||0))best=s;
  }
  return {best,avoid};
 }
+// Read both the decision and its scope. Never carry context across ads or excluded topics.
 function personalResult(a,base,related){
  if(!signals.length)return base;
  const meta=inspectArticle(a);
- if(meta.profileEpoch!==profileEpoch||meta.ratings!==a.jev){
-  const pool=[], graded=base.jev?a.jev:[];
-  for(const row of meta.rows){
-    if(!row.useful||row.hype)continue;
-    const {best,avoid}=topicValue(row.text);
-    const grade=graded.find(g=>g.start<row.end && row.at<g.end);
-    const strength=grade&&grade.reason!=="none"?grade.score:0;
-    const evidence=grade?strength*15:Math.min(38,9+row.proof*4);
-    const points=Math.max(0,Math.min(100,Math.round(12+evidence+(best?(best.rank===1?42:24):0)-(avoid?37:0))));
-    if(!best&&!grade&&!row.proof)continue;
-    pool.push({start:row.at,end:row.end,points,best,avoid,grade,why:grade&&strength>=1.5?reasonText[grade.reason][0]:row.contrast?"条件・注意点":row.metric?"数字で見る結果":row.action?"実践例":"要点"});
+ if(meta.profileEpoch!==profileEpoch||meta.ratings!==a.jev||meta.starMatch!==related){
+  const graded=base.jev?a.jev:[];
+  const rows=meta.rows.map(r=>{
+   const {best,avoid}=topicValue(r.text);
+   const grade=graded.find(g=>g.start<r.end&&r.at<g.end);
+   const offer=r.promo||r.hype||/説明会|参加費|セミナー|お申し込|申し込み(?:はこちら|ください|受付)|申込(?:受付|フォーム)|限定公開|無料相談|ご登録|ご案内|お得|先着|特典|今だけ|はこちら|販売中|購入して|無料で|register now|book a demo|webinar|报名/i.test(r.text);
+   const limit=r.contrast||grade?.reason==="limit"&&grade.score>=1.5||/違えば|のとき|条件|なければ|であれば|できれば|を超え|ところが|それでも|にもかかわらず|もし|に応じ|でなければ|であっても|に対して|だけは|\bif\b|only when|otherwise|except|没有|才会|否则|場合|限り|のみ|だけ|までは|なければ|やめ|中止|撤退|除い|せず|なら|ときは|が必要|条件|しない|なくな|戻した|しません|unless|only |without|except|stopped|when |只有|如果|仅限/i.test(r.text);
+   const result=r.outcome||grade?.reason==="decision"&&grade.score>=1.5||/ようにした|ことにした|もらった|選んだ|に変え|そのため|そこで|許可|禁止|とした|中断|止め|止まっ|減り|増加|改め|実際に|にした|決めた|わかった|分かった|分かりま|やめた|残した|したところ|[?？]|fell|rose|chose|found|增加|所以/i.test(r.text);
+   const decision=/見送|中止|撤退|断念|やめた|採用した|戻した|限定した|に絞|続けた|に切り替|判断した|と決め|にとどめ|stopped|ruled out|abandon|放弃|决定|停止/i.test(r.text);
+   // A measured change from a baseline is stronger than a volume or adoption count.
+   const delta=result&&/(?:[\d一二三四五六七八九十百千万]+[^\s、。]{0,6}から[\d一二三四五六七八九十百千万]+|from \d.{0,22} to \d|从\d.{0,12}到\d)/i.test(r.text);
+   const proof=Number(delta)*9+Number(limit)*4+Number(result)*3+Number(r.metric)*2+Number(r.action)+Number(decision)*4;
+   const weight=proof+(best?best.rank?5:3:0)+(grade&&grade.reason!=="none"?Math.max(0,grade.score-1)*7:0);
+   return {...r,best,avoid,grade,limit,result,decision,delta,offer,weight,ok:(r.useful||decision&&r.text.length<7)&&!offer&&!avoid};
+  });
+  const sparse=graded.length<2;
+  const offers=rows.some(r=>r.offer&&!r.hype||r.promo)||rows.filter(r=>r.hype).length>=Math.max(1,rows.length/3);
+  const pool=rows.filter(r=>r.ok&&r.weight>0).sort((x,y)=>y.weight-x.weight+((y.best?.boost||0)-(x.best?.boost||0))/2||x.at-y.at);
+  const focus=pool.find(r=>r.best)?.best;
+  // A stand-alone finding in another subject isn't supporting context.
+  const fits=r=>r.ok&&!(focus&&!r.best&&r.topicsHere.length&&!r.limit&&r.metric);
+  const top=pool.find(fits);
+  const budget=/[ぁ-んァ-ン]/.test(a.body)?245:/[一-龥]/.test(a.body)?142:460;
+  const chosen=new Set();
+  let left=budget;
+  function include(r){
+   if(!r||chosen.has(r)||!fits(r)||r.text.length>left)return;
+   chosen.add(r);left-=r.text.length;
   }
-  pool.sort((x,y)=>y.points-x.points||x.start-y.start);
-  const parts=[],budget=/[ぁ-ん一-龥]/.test(a.body)?390:740;
-  let length=0;
-  for(const c of pool){
-    if(parts.length>=3||c.points<Math.max(42,pool[0].points-14))break;
-    if(c.avoid&&!c.best || (c.grade&&(c.grade.reason==="none"||c.grade.score<1.1)))continue;
-    // A stored evaluation may span several topics. Keep the newly matched sentence precise.
-    const {start,end}=c;
-    if(parts.some(p=>p.start<end&&start<p.end)||length+end-start>budget)continue;
-    length+=end-start;
-    parts.push({start,end,text:a.body.slice(start,end),percent:Math.floor(100*start/a.body.length),why:c.why,reason:c.grade?.reason});
+  // Reserve space for a result and a qualifying condition, even late in the article.
+  if(a.body.length>budget){
+   const start=a.body.trimEnd().lastIndexOf("\n")+1;
+   const endRows=rows.filter(r=>r.at>=start&&fits(r));
+   if(start>a.body.length/2&&a.body.length-start<budget*.75&&endRows.some(r=>r.limit||r.action||r.decision||r.result||/からは|次の|対象|外した|条件|に限/.test(r.text))){
+    for(const r of endRows)include(r);
+   }
   }
-  meta.personal={top:pool[0],parts:parts.sort((x,y)=>x.start-y.start)};
-  meta.profileEpoch=profileEpoch;meta.ratings=a.jev;
+  include(top);
+  include(pool.find(r=>r.limit&&fits(r)));
+  include(pool.find(r=>(r.decision||r.delta||r.result&&r.metric)&&fits(r))||pool.find(r=>r.result&&fits(r)));
+  if(left>0){
+   // Keep the closing decision or observed outcome when earlier sections only describe the problem.
+   const closing=rows.findLast(r=>r.at>a.body.length*.6&&fits(r)&&(r.result||r.decision||r.limit||r.action));
+   if(closing&&chosen.size<3)include(closing);
+  }
+  for(const r of [...chosen]){
+   const i=rows.indexOf(r);
+   for(const offset of [1,-1,2,-2]){
+    if(Math.abs(offset)===2&&!chosen.has(rows[i+offset/2]))continue;
+    const neighbor=rows[i+offset];
+    if(neighbor&&(neighbor.weight||Math.abs(offset)===1||a.body.length<=budget))include(neighbor);
+   }
+  }
+  const parts=[];
+  let prev;
+  for(const r of rows){
+   if(!chosen.has(r)){prev=null;continue}
+   const last=parts.at(-1);
+   if(prev&&r.at-prev.end<=2&&r.end-last.start<=330){
+    last.end=r.end;last.text=a.body.slice(last.start,last.end);
+    if(r.limit)last.why="結論と適用条件";
+   }else parts.push({start:r.at,end:r.end,text:r.text,percent:Math.floor(100*r.at/a.body.length),
+     why:r.limit?"条件・注意点":r.metric?"数字で見る結果":r.result?"判断の根拠":"実践例"});
+   prev=r;
+  }
+  const evidence=rows.filter(fits);
+  const peak=Math.max(0,...evidence.map(r=>r.grade&&r.grade.reason!=="none"?r.grade.score:0));
+  // Distinguish a transferable decision rule from a bare usage number.
+  const method=evidence.some(r=>r.grade?.score>=1.5&&["decision","method","question"].includes(r.grade.reason)||
+    /今は|に変え|にした|することに|その代わり|そこで|次から|やめ|見送|戻し|先に|後に|前に|に切り替|優先する|に絞る|に分け|手順を|見直す|決める|we now|we stopped|we changed|改为|改成|我们把|现在|先写|再写/i.test(r.text));
+  const condition=evidence.some(r=>r.limit||sparse&&r.text.includes("すると")||/[?？]|に限っ|とき|たら|ければ|時だけ|を除く|によって|一方で|に対し|だが|しなかった|までは|以外|以上|未満|を超え|ならば|にもかかわらず|基準|に絞る|までに|だけに|に応じて|に戻す|際に|ない限り|を条件に|only|before|unless|rather than|instead|provided|requires|只有|才会|否则|证据|如果/i.test(r.text));
+  const boundary=evidence.some(r=>/時点で|段階で|以降は|上回る|下回る|に満たない|まで[、,]|に限り|だけは|を除く|に応じて|なければ|場合|に限|のみ|とき|なら|ない限り|までは|以外|限って|に応じ|かどうか|ければ|ただし|によって|ずに済|ごとに|に分け|\b(?:if|unless|only|when|otherwise|except)\b|只有|否则|如果|才算/i.test(r.text));
+  const change=evidence.some(r=>r.decision||/今は|以降|次の|次回|以来|その後は|ように変|翌|にした|からは|改め|代わり|と決め|そこで|移した|外した|に分け|に戻|を変え|やめ|とした|先に|ように|we now|we stopped|instead|现在|我们把|改为/i.test(r.text));
+  const rule=boundary&&change;
+  const qualified=rule||condition&&(method||evidence.some(r=>r.result&&!/[?？]/.test(r.text)||r.action||r.delta));
+  const concrete=evidence.some(r=>r.delta||r.metric&&(r.result||r.action))||qualified;
+  const support=base.jev?(rule?23:qualified&&method?19:qualified?12:concrete?7:top?.action||top?.result?3:0):
+   qualified?24:concrete?15:top?.action||top?.result?7:0;
+  const match=focus?(focus.rank?9:5):0;
+  // One old excerpt may not cover the article. Retain a local floor when
+  // instructions and their limits are visible outside that excerpt.
+  const local=Math.min(24,(top?.weight||0)*1.7);
+  const jev=base.jev?Math.max(peak*19+base.points*.06,rule?29:method&&condition?Math.max(13,local):0):local;
+  const prior=sparse?(rule?32:method&&condition?16:change?7:0):
+    rule?14:0;
+  const adjustment=focus?.boost||0;
+  const comparison=qualified&&evidence.some(r=>r.delta)&&(sparse||boundary||evidence.some(r=>r.contrast))?9:0;
+  const score=Math.round(12+match+support+jev+comparison+prior+(related?2:0));
+  const promo=offers&&(!qualified||peak<1.5||!evidence.some(r=>r.decision||r.contrast&&r.result));
+  const cap=promo?45:!concrete&&peak<2.3?74:100;
+  const raw=parts.length?Math.min(cap,score):0;
+  const points=parts.length?Math.max(0,Math.min(cap,raw+adjustment)):0;
+  const why=promo?"案内が中心で、判断材料は少なめです。":focus?"「"+focus.name+"」に関連。"+
+   (points!==raw?"これまでの評価で"+(points>raw?"+":"")+(points-raw)+"点。":"")+
+   (focus.question||(qualified?"判断が変わる条件に注目。":"実際の進め方に注目。")):
+   rows.some(r=>r.avoid)?"優先度を下げたテーマです。":"今の関心との接点は少なめです。";
+  meta.personal={score:points*9/80,points,why,label:points>=80?"今聴く":points>=50?"あとで聴く":"今回は見送り",
+   // Source order must not push the reserved closing decision out of the three clips.
+   parts:parts.length>3?[...parts.slice(0,2),parts.at(-1)]:parts,topic:focus?.id,personal:true,jev:base.jev};
+  meta.profileEpoch=profileEpoch;meta.ratings=a.jev;meta.starMatch=related;
  }
- const {top,parts}=meta.personal;
- const strength=top?.points||0,article=base.points??strength;
- const points=Math.max(0,Math.min(100,Math.round(strength*.8+article*.2+(related?2:0))));
- const score=points*9/80;
- const match=top?.best;
- const why=match?("「"+match.name+"」に関連。"+(match.question||top.why+"を中心に選びました。")):
-   top?.avoid?"優先度を下げたテーマです。":parts.length?"今の関心との接点は少なめです。":"今の関心に合う具体例は見つかりませんでした。";
- return {score,points,why,label:points>=80&&parts.length?"今聴く":points>=50&&parts.length?"あとで聴く":"今回は見送り",parts,personal:true,jev:base.jev};
+ return meta.personal;
 }
 
 const insightCache=new WeakMap();
@@ -1427,7 +1523,22 @@ function jevRecommendation(a,related){
 function jevCandidates(a){
   const local=inspectArticle(a),out=[];
   let budget=Math.min(1100,Math.floor(a.body.length*.75));
-  const selected=signals.length?personalResult(a,{},false).parts:[];
+  // Keep the original public excerpts stable when local feedback changes.
+  const selected=[],pool=[];
+  if(signals.length)for(const r of local.rows){
+    if(!r.useful||r.hype)continue;
+    const {best,avoid}=topicValue(r.text);
+    if(!best&&!r.proof)continue;
+    const points=12+Math.min(38,9+r.proof*4)+(best?(best.rank===1?42:24):0)-(avoid?37:0);
+    pool.push({start:r.at,end:r.end,points,skip:avoid&&!best});
+  }
+  let available=/[ぁ-ん一-龥]/.test(a.body)?390:740;
+  for(const r of pool.sort((a,b)=>b.points-a.points)){
+    if(selected.length===3||r.points<Math.max(42,pool[0].points-14))break;
+    if(r.skip||r.end-r.start>available)continue;
+    selected.push(r);available-=r.end-r.start;
+  }
+  selected.sort((x,y)=>x.start-y.start);
   const options=[...selected,...local.parts,...(local.extra||[])];
   // If a single sentence exceeds the excerpt budget, use a complete clause only.
   if(local.extra?.length===1&&local.extra[0].end-local.extra[0].start>budget){
@@ -1668,6 +1779,36 @@ function markPassage(part){
   field.scrollTop=Math.max(0,field.scrollHeight*part.start/field.value.length-28);
   field.readOnly=state!=="ready";
 }
+async function showVote(pane,item,topic){
+ const owner=profileOwner,token=generation;
+ if(!owner||!articles||!item||item.discarded)return;
+ const box=node("div","vote");
+ pane.append(box);
+ const id=await articleId(item);
+ if(!box.isConnected||owner!==profileOwner||token!==generation)return;
+ const current=votes.find(v=>v.id===id);
+ const label=node("span","",current?"評価を変更できます":"この記事は役立ちましたか？");
+ label.setAttribute("role","status");box.append(label);
+ const code=current?.topic??(Object.hasOwn(workKinds,topic)?topic:"");
+ if(code)label.textContent+=" · "+workKinds[code][0];
+ for(const [value,text] of [[1,"役立った"],[-1,"今は不要"],[0,"取り消す"]]){
+  if(!value&&!current)continue;
+  const button=node("button","",text);
+  if(value)button.setAttribute("aria-pressed",String(current?.value===value));
+  button.onclick=async()=>{
+   if(token!==generation||owner!==profileOwner||profileBusy||value===current?.value)return;
+   const settings=newSettings();
+   settings.votes=votes.filter(v=>v.id!==id);
+   if(value)settings.votes.unshift({id,topic:code,value});
+   settings.votes=settings.votes.slice(0,20);
+   label.textContent="評価を保存中…";
+   if(!await storePreferences(settings,value?"記事の評価を保存しました":"記事の評価を取り消しました","profileStatus",true)){
+    if(box.isConnected)label.textContent="保存できませんでした。接続を確認してください。";
+   }
+  };
+  box.append(button);
+ }
+}
 function drawFocus(){
   const pane=el("focusTools");
   pane.replaceChildren();
@@ -1683,9 +1824,12 @@ function drawFocus(){
     full.onclick=()=>returnToFull(doc.clip);
     box.append(full);
     pane.append(box);
+    showVote(pane,a,recommendation(a,interestsFromStars()).topic);
   }else if(!doc.needsTranslation&&field.value.trim()){
     const item=field.value===doc.body?doc:{...doc,body:field.value};
-    pane.append(pickBox(item,"reader",recommendation(item,interestsFromStars())));
+    const rec=recommendation(item,interestsFromStars());
+    pane.append(pickBox(item,"reader",rec));
+    showVote(pane,item,rec.topic);
   }
 }
 function articleCard(item,preview=false,rec=recommendation(item,interestsFromStars())){
@@ -2209,6 +2353,12 @@ function displayProfile(){
  if(reduced.length)line(reduced.join("・"),"を中心にした記事は控えめにします。");
  for(const t of myTopics.filter(t=>t.rank===1&&t.question).slice(0,2))line(t.name+"　",t.question);
  if(!list.children.length)line("仕事で使える内容","を中心に、手順や比較結果を探します。");
+ if(profileOwner){
+  const count=votes.filter(v=>v.value===1).length;
+  const progress=votes.length===20?(count>=16?"目標達成":"目標まであと"+(16-count)+"件"):"20件で判定";
+  line("役立った　"+count+" / "+votes.length+"件","　直近20記事で16件が目標（"+progress+"）。");
+  for(const [id,effect] of effects)line(workKinds[id][0]+"　",effect+"。");
+ }
  if(document.activeElement!==el("myFeedback"))el("myFeedback").value=manual.note||"";
  for(const id of ["editPersona","myFeedback","addTopic","editTopics","savePersona","removeTopic","saveTopic","autoTopic","undoPersona","revertProfile"])el(id).disabled=!profileOwner||profileBusy;
  for(const b of tags.querySelectorAll("button"))b.disabled=!profileOwner||profileBusy;
@@ -2226,7 +2376,7 @@ function repaintProfile(){
  }
  showRecent();
  if(choice&&!el("choice").hidden)el("preview").replaceChildren(articleCard(choice,true));
- if(doc&&!doc.clip&&!el('reader').hidden&&state!=="busy")drawFocus();
+ if(doc&&!el('reader').hidden&&state!=="busy")drawFocus();
 }
 const checkProfileAge=()=>{if(refreshAt&&Date.now()>=refreshAt)repaintProfile()};
 window.addEventListener("pageshow",checkProfileAge);
