@@ -784,7 +784,7 @@ function translationLines(text,from){
 }
 let translationJob=null;
 async function translatePass(text,from,cache,signal,preview){
-  const status=preview?el("shareInfo"):el("status");
+  const status=preview?.status||el("status");
   const to=modelPairs[from].to;
   const worker=new Worker("translation/translator-worker.js");
   let seq=0;
@@ -877,15 +877,30 @@ async function translateArticle(){
       return;
     }
     el("hint").textContent="";
+    const title={headline:doc.clip?undefined:doc.headline};
     let result=raw;
     // Release the Chinese worker before allocating the English-to-Japanese model.
     for(const src of steps){
-      result=await translatePass(result,src,cache,signal);
+      result=await translatePass(result,src,cache,signal,title);
       signal.throwIfAborted();
     }
     if(result===raw || !/[ぁ-んァ-ヶ一-龠]/.test(result))throw Error("日本語訳を確認できません");
-    doc={...doc,jev:undefined,language:lang,original:raw,originalTitle:doc.title,needsTranslation:false,body:result,
-      saved:doc.clip?0:await post({action:"saved",body:result}),hint:""};
+    const saved=doc.clip?0:await post({action:"saved",body:result});
+    signal.throwIfAborted();
+    doc={...doc,jev:undefined,language:lang,original:raw,originalTitle:doc.headline||doc.title,
+      headline:doc.clip?doc.headline:title.headline,needsTranslation:false,body:result,saved,hint:""};
+    // Keep the full translation even if the reader returns without playing.
+    if(!doc.clip&&!doc.discarded){
+      const i=later.findIndex(row=>!row.original&&row.body===raw&&same(row,doc));
+      if(i>=0){
+        const updated=later.slice();
+        updated[i]={...queueTranslation(later[i],doc),changedAt:Math.max(Date.now(),changed(later[i])+1)};
+        if(storeList(laterKey,updated)){
+          later=updated;
+          pushArticle(updated[i],false);
+        }else doc.hint="日本語訳を保存できませんでした。端末の空き容量を確認してください。";
+      }
+    }
     ok=true;
   }catch(_){
     el("hint").textContent=signal.aborted?"翻訳を中止しました。":"翻訳できませんでした。通信環境や空き容量を確認してください。";
@@ -977,9 +992,9 @@ function render(){
   paintReader();
   el('entry').hidden=true;el('reader').hidden=el('new').hidden=false;
   const lang=doc.language==="en"?"英語":"中国語";
-  const title=original?doc.originalTitle:doc.title;
+  const title=original&&doc.originalTitle?doc.originalTitle:doc.headline||doc.title;
   el("source").textContent=doc.needsTranslation?lang+"の原文":original?"原文":doc.original?"日本語訳":"";
-  el("title").textContent=doc.headline || title || "記事の本文";
+  el("title").textContent=title || "記事の本文";
   el("hint").textContent=doc.hint||"";
   el("swap").textContent=original?"日本語訳を表示":"原文を表示";
   field.value=original?doc.original:doc.body;
@@ -2072,9 +2087,21 @@ function previewArticle(a,fresh=false){
   el("listenNow").textContent="▶ 全文を今すぐ聴く・約"+describe(choice).minutes+"分";
   notice("");window.scrollTo(0,0);
 }
+function queueTranslation(item,prior){
+  // A post ID can survive edits. Never attach a translation to different text.
+  const translation=item.original?item:prior?.original===item.body&&same(prior,item)?prior:
+    recent.find(r=>r.original===item.body&&same(r,item));
+  if(!translation)return item;
+  const {body,original,jev}=translation;
+  // Older records sometimes retained a foreign headline. Let the card use the Japanese lead.
+  const headline=translation.headline&&sourceLanguage(translation.headline)?undefined:translation.headline;
+  if(item===translation&&item.headline===headline)return item;
+  return {...item,body,original,headline,jev};
+}
 function saveItem(item){
   const prior=later.find(a=>same(a,item));
-  const updated=[{...prior,...item,jev:item.jev||(item.body===prior?.body?prior?.jev:undefined),changedAt:Date.now(),savedAt:prior?.savedAt||Date.now()},...later.filter(a=>!same(a,item))];
+  item=queueTranslation(item,prior);
+  const updated=[{...prior,...item,original:item.original,headline:item.headline,jev:item.jev||(item.body===prior?.body?prior?.jev:undefined),changedAt:Date.now(),savedAt:prior?.savedAt||Date.now()},...later.filter(a=>!same(a,item))];
   if(!storeList(laterKey,updated))return;
   later=updated;
   pushArticle(updated[0],false);
@@ -2120,7 +2147,7 @@ el("find").onclick=()=>{
 };
 el("closeSearch").onclick=()=>switchTab(view);
 recent=readList(recentKey);
-later=readList(laterKey);
+later=readList(laterKey).map(row=>queueTranslation(row));
 composer(!recent.length&&!later.length);
 switchTab(!later.length&&recent.length?"history":"later");
 window.addEventListener("storage",e=>{
@@ -2129,7 +2156,8 @@ window.addEventListener("storage",e=>{
     articleId(active).then(id=>{if((readRemoved().get(id)||0)>=(active.openedAt||changed(active)))active.discarded=true});
   }
   if(!e.key||e.key===recentKey)recent=readList(recentKey);
-  if(!e.key||e.key===laterKey)later=readList(laterKey);
+  if(!e.key||e.key===laterKey)later=readList(laterKey).map(row=>queueTranslation(row,later.find(a=>same(a,row))));
+  else if(e.key===recentKey)later=later.map(row=>queueTranslation(row));
   showRecent();
 });
 
@@ -2268,6 +2296,8 @@ async function mergeArticles(snapshot,first,token){
       // A local re-save may predate the first cloud snapshot on this device.
       if(history && !found.some(row=>row.history) && !current.history){
         recent.push(item);
+        const i=later.indexOf(current.item);
+        if(i>=0)current.item=later[i]=queueTranslation(current.item,item);
         dirty=true;
       }
       if(first && changed(current.item)>changed(item))pushArticle(current.item,current.history);
@@ -2278,12 +2308,12 @@ async function mergeArticles(snapshot,first,token){
       recent=recent.filter(row=>!same(row,item));
       recent.push(item);
       if(queued){
-        later.push({...queued,body:queued.body||item.body,original:queued.original||(!queued.body?item.original:undefined),
-          jev:queued.body?queued.jev:item.jev||(!item.original?queued.jev:undefined),changedAt:changed(item)});
+        later.push(queueTranslation({...queued,body:queued.body||item.body,original:queued.original||(!queued.body?item.original:undefined),
+          jev:queued.body?queued.jev:item.jev||(!item.original?queued.jev:undefined),changedAt:changed(item)},current?.item));
         unread=true;
       }
     }else{
-      later.push(item);unread=true;
+      later.push(queueTranslation(item,current?.item));unread=true;
       if(found.some(row=>row.history))pushArticle(item,false);
     }
     dirty=true;
@@ -3090,7 +3120,7 @@ function webAddress(value) {
        failure="日本語に翻訳できませんでした。通信環境や空き容量を確認して、もう一度お試しください。";
        let cache;
        try{cache=await caches.open("kiji-translation-1")}catch{}
-       const title={headline:article.headline};
+       const title={headline:article.headline,status:info};
        let result=article.text;
        for(const from of lang==="en"?["en"]:[lang,"en"]){
          controller.signal.throwIfAborted();
